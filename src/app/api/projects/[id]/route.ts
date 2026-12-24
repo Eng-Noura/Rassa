@@ -1,28 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { deleteProject, renameProject } from "@/server/services/project.service";
+import { handle } from "@/server/api/estimation-route";
+import { snapshotIdSchema } from "@/server/validators/estimation";
+import { getSnapshot } from "@/server/services/estimation.service";
 
-type Ctx = { params: Promise<{ id: string }> };
-
-// Rename only (Nesting tabs' project picker).
-export async function PATCH(req: NextRequest, { params }: Ctx) {
-  const { session, res } = await requirePermission("projects.edit");
+// GET → one stored snapshot in full (inputs + result + verified flag): exactly what was calculated or approved.
+// 404 when the snapshot does not belong to this project's sheet (the id from the URL is never trusted on its own).
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string; snapshotId: string }> }) {
+  const { res } = await requirePermission("pricing.view");
   if (res) return res;
-  const { id } = await params;
-
-  const body = await req.json().catch(() => null);
-  const name = typeof body?.name === "string" ? body.name.trim().slice(0, 120) : "";
-  if (!name) return NextResponse.json({ error: "A project name is required" }, { status: 400 });
-
-  const project = await renameProject(id, name, session!.user.id);
-  if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  return NextResponse.json(project);
-}
-
-export async function DELETE(_req: NextRequest, { params }: Ctx) {
-  const { session, res } = await requirePermission("projects.delete");
-  if (res) return res;
-  const { id } = await params;
-  await deleteProject(id, session!.user.id);
-  return NextResponse.json({ ok: true });
+  return handle(async () => {
+    const { id, snapshotId } = await params;
+    return NextResponse.json(await getSnapshot(id, snapshotIdSchema.parse(snapshotId)));
+  });
 }
