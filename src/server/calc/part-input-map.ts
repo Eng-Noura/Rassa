@@ -1,0 +1,80 @@
+/**
+ * Maps the Part List form payload (lengths in METRES, thickness in mm) to the Phase 1 part model (all mm).
+ * Pure: the caller resolves `materialName` to a MaterialGrade and `section` to a LinearSection row.
+ */
+import type { TakeoffPartInputData } from "../validators/takeoff";
+import { normalizePlateDimensions, type SectionInput } from "../validators/part-model";
+import { evalFormula } from "./formula";
+import { mToMm, roundAreaM2 } from "./units";
+
+type Family = "I_BEAM" | "H_BEAM" | "CHANNEL" | "ANGLE" | "TEE" | "OTHER";
+
+function profileFamily(designation: string): Family {
+  const d = designation.trim().toUpperCase();
+  if (/^IP[EN]/.test(d)) return "I_BEAM";
+  if (/^HE/.test(d)) return "H_BEAM";
+  if (/^UP[NE]/.test(d)) return "CHANNEL";
+  if (/^L\s*\d/.test(d)) return "ANGLE";
+  if (/^T\s*\d/.test(d)) return "TEE";
+  return "OTHER";
+}
+
+export function mapPartInput(input: TakeoffPartInputData) {
+  const common = {
+    drawingId: input.drawingId,
+    itemNo: input.itemNo,
+    description: input.description,
+    partNumber: input.posNo?.trim() || null,
+    quantity: input.qty,
+    unit: "PCS" as "PCS" | "M" | "SET" | "KG",
+    side: input.side,
+    paintSides: input.paintSides,
+    buyWeightKg: input.buyWeightKg ?? null,
+    remark: input.remark?.trim() || null,
+    qtyPerAssembly: input.qtyPerAssembly ?? 1,
+  };
+  const materialName = input.material ?? null;
+
+  // A typed formula can't be stored any more; refuse it rather than silently change the part's area.
+  if ("areaFormula" in input && input.areaFormula?.trim()) {
+    const f = input.areaFormula.replace(/\s/g, "");
+    const cut = input.partType === "PLATE" ? input.geometry.cutoffFormula?.replace(/\s/g, "") : "";
+    const defaults: Record<string, string> = {
+      PLATE: cut ? `width*length-(${cut})` : "width*length",
+      CONE: "PI()*((d1+d2)/2)*sqrt(height^2+((d1-d2)/2)^2)",
+      PIPE: "PI()*od*length",
+    };
+    if (defaults[input.partType] && f !== defaults[input.partType]) throw new Error("CUSTOM_AREA_FORMULA_NOT_SUPPORTED");
+  }
+
+  switch (input.partType) {
+    case "PLATE": {
+      const g = input.geometry;
+      if (g.nestShape) throw new Error("SHAPED_PLATE_NOT_SUPPORTED_YET");
+      if (g.nestAs === "1D") {
+        const section: SectionInput = { category: "FLAT_BAR", widthMm: mToMm(g.width), thicknessMm: input.thicknessMm };
+        return { partType: "FLAT_BAR" as const, common, materialName, section, props: { lengthMm: mToMm(g.length) } };
+      }
+      const cut = g.cutoffFormula?.trim();
+      const cutoutAreaM2 = cut ? roundAreaM2(evalFormula(cut, { width: g.width, length: g.length, thk: input.thicknessMm, qty: input.qty })) : 0;
+      const props = { ...normalizePlateDimensions(mToMm(g.width), mToMm(g.length)), thicknessMm: input.thicknessMm, shape: "RECTANGLE" as const, cutoutAreaM2 };
+      return { partType: "PLATE" as const, common, materialName, props };
+    }
+    case "CONE": {
+      const { d1, d2, height } = input.geometry;
+      const props = { bottomDiameterMm: mToMm(Math.max(d1, d2)), topDiameterMm: mToMm(Math.min(d1, d2)), heightMm: mToMm(height), thicknessMm: input.thicknessMm };
+      return { partType: "CONE" as const, common, materialName, props };
+    }
+    case "PIPE": {
+      const section: SectionInput = { category: "PIPE", pipeShape: "ROUND", outerWidthMm: mToMm(input.geometry.od), wallThicknessMm: input.thicknessMm };
+      return { partType: "PIPE" as const, common, materialName, section, props: { lengthMm: mToMm(input.geometry.length) } };
+    }
+    case "HOT_ROLLED": {
+      const g = input.geometry;
+      const section: SectionInput = { category: "PROFILE", designation: g.profile.trim(), profileFamily: profileFamily(g.profile), weightPerMeterKg: g.weightPerMeter, paintAreaPerMeterM2: g.paintAreaPerMeter || null };
+      return { partType: "HOT_ROLLED" as const, common, materialName, section, props: { lengthMm: mToMm(g.length) } };
+    }
+    case "ACCESSORY":
+      return { partType: "ACCESSORY" as const, common, materialName, props: { unitWeightKg: input.geometry.unitWeightKg ?? null } };
+  }
+}
