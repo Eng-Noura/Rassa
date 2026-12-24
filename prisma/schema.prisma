@@ -1,0 +1,1301 @@
+// ============================================================================
+// SteelFlow ERP — Prisma Schema
+// Phase 1: Core Platform (Auth, RBAC, Projects, Customers, Documents, Reports)
+//
+// Phase 2 note: Pricing / Scrap / Cost Reconciliation models are intentionally
+// NOT defined here. When Phase 2 begins, new models (e.g. Quotation,
+// MaterialItem, ScrapEntry, CostComponent, PriceList) will attach to Project
+// via a nullable/optional relation, so nothing in Phase 1 needs to change.
+// See: src/features/phase2-pricing and src/features/phase2-scrap (stubs).
+// ============================================================================
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+  previewFeatures = ["omitApi"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------------------------------------------
+// Enums
+// ----------------------------------------------------------------------------
+
+enum Role {
+  ADMIN
+  MANAGER
+  ENGINEER
+  VIEWER
+}
+
+enum ProjectStage {
+  TENDERING
+  EXECUTION
+}
+
+enum ProjectStatus {
+  // Tendering stage statuses
+  UNDER_STUDY
+  SUBMITTED
+  APOLOGIZED
+  CANCELLED
+  // Execution stage statuses
+  IN_PROGRESS
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+// ----------------------------------------------------------------------------
+// Core Models
+// ----------------------------------------------------------------------------
+
+model User {
+  id         String   @id @default(cuid())
+  name       String
+  email      String   @unique
+  password   String // bcrypt hash
+  role       Role     @default(VIEWER)
+  department String?
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  createdProjects       Project[]          @relation("ProjectCreatedBy")
+  activityLogs          ActivityLog[]
+  scopeItems            ScopeItem[]        @relation("ScopeItemCreatedBy")
+  uploadedSourceFiles   SourceFile[]       @relation("SourceFileUploadedBy")
+  createdImportBatches  PartImportBatch[]  @relation("PartImportBatchCreatedBy")
+  createdParts          TakeoffPart[]      @relation("TakeoffPartCreatedBy")
+  updatedParts          TakeoffPart[]      @relation("TakeoffPartUpdatedBy")
+  createdWorkspaces     NestingWorkspace[] @relation("NestingWorkspaceCreatedBy")
+  createdNestingResults NestingResult[]    @relation("NestingResultCreatedBy")
+
+  @@map("users")
+}
+
+model Customer {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  contact   String?
+  email     String?
+  phone     String?
+  address   String?
+  taxNumber String?
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  projects Project[]
+
+  @@map("customers")
+}
+
+model Project {
+  id          String        @id @default(cuid())
+  number      String        @unique
+  name        String
+  description String?
+  stage       ProjectStage  @default(TENDERING)
+  status      ProjectStatus @default(UNDER_STUDY)
+  revision    String        @default("Rev. 00")
+  dueDate     DateTime?
+  startDate   DateTime?
+  endDate     DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  // Set when the project is converted to execution: the budget frozen from the approved quotations
+  // ({ currency, total, supply, install, quotations[], frozenAt }) and the moment of the conversion.
+  executionBudget    Json?
+  executionStartedAt DateTime?
+
+  // Production: the schedule WBS whose activities are driven by the production progress (tons made ÷ total tons).
+  productionWbsId String?
+
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+
+  createdById String
+  createdBy   User   @relation("ProjectCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  takeoffDrawings   TakeoffDrawing[]
+  scopeItems        ScopeItem[]
+  sourceFiles       SourceFile[]
+  importBatches     PartImportBatch[]
+  nestingWorkspaces NestingWorkspace[]
+  partGroups        PartGroup[]
+  workOrderGroups   WorkOrderGroup[]
+  estimate          ProjectEstimate?
+
+  // ---------------------------------------------------------------------
+  // Phase 2 extension point (do not remove): future models such as
+  // Quotation, MaterialUsage, ScrapEntry, CostSummary will each declare
+  // `projectId` and relate back here. No change to Project is required.
+  // ---------------------------------------------------------------------
+
+  trashedParts    TakeoffPartTrash[]
+  takeoffUndo     TakeoffUndo[]
+  nestingPresence NestingPresence[]
+  editLock        ProjectLock?
+
+  @@map("projects")
+}
+
+// ----------------------------------------------------------------------------
+// Material Take-Off — Area & Weight (Phase 2, stage 1)
+// Mirrors the "Riser Duct Fabrication Drg" calculation sheet:
+//   unitArea (ext) = extWidth * extLength * 2   (both sides)
+//   unitArea (int) = intWidth * intLength * 2   (both sides)
+//   totalUnitArea  = extUnitArea + intUnitArea
+//   totalArea      = totalUnitArea * qty
+//   volume         = (totalArea / 2) * thicknessMm
+//   weight (kg)    = volume * 7.85
+// ----------------------------------------------------------------------------
+model TakeoffDrawing {
+  id            String   @id @default(cuid())
+  drawingNumber String // e.g. "13334036"
+  title         String // e.g. "Existing Riser Ø4657"
+  weightFromDwg Float? // reference weight from the drawing itself, for variance check
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  parts TakeoffPart[]
+
+  @@map("takeoff_drawings")
+}
+
+// =====================================================================================================================
+// PHASE 1 — CORE DATA ARCHITECTURE (Part List = single source of truth)
+//
+// Conventions (see docs/architecture/phase1-data-architecture.md):
+//   • Every length / width / thickness / diameter is in MILLIMETRES (column suffix `Mm`), weights in KILOGRAMS (`Kg`),
+//     weight per metre in kg/m (`PerMeterKg`), areas in SQUARE METRES (`M2`), densities in kg/m³.
+//   • Dimensions are typed DECIMAL columns, never JSON. JSON is only used for flexible metadata and for outline geometry.
+//   • Plate Length / Width are the CANONICAL SIZE (Length = longest side, Width = shortest, CHECK Length >= Width): how big the
+//     plate is, not how it lies. Orientation lives elsewhere: the outline keeps its SOURCE orientation (PartGeometry extentXMm /
+//     extentYMm) and the optional grainDirection (NULL = unknown) says where the rolling direction is. Flat bar: Width >= Thickness.
+//   • Calculated values (area, weight, paint area, utilisation …) are NOT stored; src/server/calc/part-metrics.ts is the
+//     single implementation.
+//   • CHECK constraints and composite-FK "type pinning" live in the migration SQL (Prisma cannot express CHECKs).
+// =====================================================================================================================
+
+enum PartType {
+  PLATE // sheet part: length x width x thickness (+ optional outline geometry)
+  CONE // truncated or pointed cone (rolled from a flat pattern)
+  PIPE // CHS / SHS / RHS tube
+  HOT_ROLLED // rolled profile: IPE, HEA, HEB, UPN, angles, tees …
+  FLAT_BAR // "bar-cut plate": a flat bar cut from stock length (width x thickness x length)
+  BAR // round / square solid bar
+  ACCESSORY // bolts, nuts, washers, consumables
+}
+
+enum PartSide {
+  INTERNAL
+  EXTERNAL
+  BOTH
+}
+
+enum PartSourceType {
+  MANUAL
+  EXCEL
+  CSV
+  DXF
+}
+
+enum QuantityUnit {
+  PCS
+  M
+  SET
+  KG
+}
+
+enum PlateShape {
+  RECTANGLE // area = length x width
+  CIRCLE
+  TRIANGLE
+  TRAPEZOID
+  ARC
+  CUSTOM // any other outline; needs grossAreaM2 (and normally a PartGeometry outline)
+}
+
+/// Rolling / grain direction of a plate or sheet, expressed against its OWN canonical Length axis (the long side).
+/// NULL in a column of this type means UNKNOWN — it never means "no grain". Unknown must not be assumed.
+enum GrainDirection {
+  ALONG_LENGTH // grain runs along the long side
+  ALONG_WIDTH // grain runs along the short side
+}
+
+enum GeometrySource {
+  SHAPE // generated from typed shape parameters
+  MANUAL // drawn / typed by a person
+  DXF // read from a DXF file (the file itself may be gone)
+}
+
+enum SourceFileKind {
+  DXF
+  XLSX
+  CSV
+}
+
+enum LinearCategory {
+  PROFILE
+  BAR
+  FLAT_BAR
+  PIPE
+}
+
+enum ProfileFamily {
+  I_BEAM // IPE, IPN
+  H_BEAM // HEA, HEB, HEM
+  CHANNEL // UPN, UPE
+  ANGLE
+  TEE
+  OTHER
+}
+
+enum BarShape {
+  ROUND
+  SQUARE
+}
+
+enum PipeShape {
+  ROUND // CHS
+  SQUARE // SHS
+  RECTANGULAR // RHS
+}
+
+enum NestingKind {
+  TWO_D
+  ONE_D
+}
+
+enum NestingResultStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum PlacementOrigin {
+  AUTO
+  MANUAL
+  PATTERN
+  OPTIMIZED
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reference data
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Material + grade as one reference row ("Carbon steel" / "S355JR"). Parts and stock point at it by id, so
+/// "compatible grade" is an id comparison, never a string comparison.
+model MaterialGrade {
+  id          String   @id @default(cuid())
+  material    String // family, e.g. "Carbon steel", "Stainless steel"
+  grade       String // e.g. "S355JR", "304"
+  densityKgM3 Decimal  @default(7850) @db.Decimal(8, 2)
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  parts         TakeoffPart[]
+  nestingSheets NestingSheet[]
+  nestingBars   NestingBar[]
+
+  @@unique([material, grade])
+  @@map("material_grades")
+}
+
+/// A linear-material specification shared by parts and stock: "IPE 120", "Ø20", "FB 60x6", "CHS 60.3x3.2".
+/// Typed columns per category (CHECK-constrained); weight per metre is stored only for catalogue PROFILEs, for the other
+/// categories it is calculated from the dimensions.
+model LinearSection {
+  id                  String         @id @default(cuid())
+  category            LinearCategory
+  designation         String // canonical, produced by canonicalDesignation() in src/server/calc/part-metrics.ts
+  profileFamily       ProfileFamily? // PROFILE
+  weightPerMeterKg    Decimal?       @db.Decimal(10, 4) // PROFILE only (catalogue value)
+  paintAreaPerMeterM2 Decimal?       @db.Decimal(10, 4)
+  barShape            BarShape? // BAR
+  sizeMm              Decimal?       @db.Decimal(10, 3) // BAR: diameter (ROUND) or side (SQUARE)
+  widthMm             Decimal?       @db.Decimal(10, 3) // FLAT_BAR: the wide face
+  thicknessMm         Decimal?       @db.Decimal(10, 3) // FLAT_BAR
+  pipeShape           PipeShape? // PIPE
+  outerWidthMm        Decimal?       @db.Decimal(10, 3) // PIPE: outer diameter (ROUND) / outer side (SQUARE) / longer outer side (RECTANGULAR)
+  outerHeightMm       Decimal?       @db.Decimal(10, 3) // PIPE RECTANGULAR only (shorter outer side)
+  wallThicknessMm     Decimal?       @db.Decimal(10, 3) // PIPE
+  active              Boolean        @default(true)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  partProps    LinearPartProps[]
+  nestingBars  NestingBar[]
+
+  @@unique([category, designation])
+  @@unique([id, category])
+  @@map("linear_sections")
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sources (optional DXF, Excel, CSV) — stored separately from parts
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// An uploaded source file. One row per distinct file content per project (sha256), so uploading the same file twice
+/// reuses the row. Parts and geometry point at it; deleting the file never deletes parts.
+model SourceFile {
+  id          String         @id @default(cuid())
+  kind        SourceFileKind
+  fileName    String
+  storagePath String
+  sizeBytes   Int
+  sha256      String
+  parseReport Json? // units detected, warnings … (flexible metadata)
+  uploadedAt  DateTime       @default(now())
+
+  projectId    String
+  project      Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploadedById String?
+  uploadedBy   User?   @relation("SourceFileUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  geometries PartGeometry[]
+  batches    PartImportBatch[]
+
+  @@unique([projectId, kind, sha256])
+  @@map("source_files")
+}
+
+/// One import operation (or one manual-entry session). The unique (projectId, sourceFileId) makes importing the same
+/// file into the same project twice impossible by construction; (batch, sourceKey) on the part makes a row unique
+/// within its batch.
+model PartImportBatch {
+  id         String         @id @default(cuid())
+  sourceType PartSourceType
+  label      String?
+  createdAt  DateTime       @default(now())
+
+  projectId    String
+  project      Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceFileId String?
+  sourceFile   SourceFile? @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+  createdById  String?
+  createdBy    User?       @relation("PartImportBatchCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  parts TakeoffPart[]
+
+  @@unique([projectId, sourceFileId])
+  @@index([projectId, createdAt])
+  @@map("part_import_batches")
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Master part + type-specific properties
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// THE master part. One physical fabrication part = one row, for its whole life. Nesting, stock, production and
+/// reports reference `id`. Name / number / description are display data, never identity.
+model TakeoffPart {
+  id          String   @id @default(cuid())
+  itemNo      Int // line number inside the drawing (unique per drawing)
+  partNumber  String? // POS / part number as shown on the drawing (display only)
+  description String
+  partType    PartType
+
+  quantity    Decimal      @db.Decimal(12, 3) // > 0; whole number unless the unit is M / KG / SET
+  unit        QuantityUnit @default(PCS)
+  side        PartSide     @default(EXTERNAL)
+  paintSides  Int          @default(2) // 1 or 2
+  buyWeightKg Decimal?     @db.Decimal(14, 3) // input: weight of stock bought for this row (scrap tracking)
+  remark      String?
+
+  qtyPerAssembly Int @default(1)
+
+  sourceType PartSourceType @default(MANUAL)
+  sourceKey  String? // row / entity key inside the import batch (e.g. "2D Parts:14")
+
+  version   Int      @default(1) // optimistic concurrency: UPDATE … WHERE id = ? AND version = ?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  drawingId String
+  drawing   TakeoffDrawing @relation(fields: [drawingId], references: [id], onDelete: Cascade)
+
+  materialGradeId String?
+  materialGrade   MaterialGrade? @relation(fields: [materialGradeId], references: [id], onDelete: NoAction)
+
+  groupId          String?
+  group            PartGroup?      @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  scopeId          String?
+  scope            ScopeItem?      @relation(fields: [scopeId], references: [id], onDelete: SetNull)
+  workOrderGroupId String?
+  workOrderGroup   WorkOrderGroup? @relation(fields: [workOrderGroupId], references: [id], onDelete: SetNull)
+
+  importBatchId String?
+  importBatch   PartImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
+
+  createdById String?
+  createdBy   User?   @relation("TakeoffPartCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById String?
+  updatedBy   User?   @relation("TakeoffPartUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  plate     PlateProps?
+  cone      ConeProps?
+  linear    LinearPartProps?
+  accessory AccessoryProps?
+  geometry  PartGeometry?
+
+  nestingItems NestingItem[]
+
+  @@unique([drawingId, itemNo])
+  @@unique([id, partType])
+  @@unique([importBatchId, sourceKey])
+  @@index([groupId])
+  @@index([scopeId])
+  @@index([workOrderGroupId])
+  @@index([materialGradeId])
+  @@index([partType])
+  @@map("takeoff_parts")
+}
+
+/// PLATE. `lengthMm` / `widthMm` are the CANONICAL SIZE of the plate (long side / short side, `widthMm <= lengthMm`): they
+/// identify the size identically whatever source or orientation the part came from. They are NOT axes. The orientation of
+/// the part, when it matters, lives in `part_geometries` (source outline, extents along X and Y) and in `grainDirection`.
+/// Area of a RECTANGLE = length x width; any other shape stores the gross outline area it was built from.
+/// Net single-face area = (grossAreaM2 ?? length x width) − cutoutAreaM2, calculated in part-metrics.ts.
+model PlateProps {
+  partId         String          @id
+  partType       PartType        @default(PLATE)
+  lengthMm       Decimal         @db.Decimal(12, 3) // longest side
+  widthMm        Decimal         @db.Decimal(12, 3)
+  thicknessMm    Decimal         @db.Decimal(8, 3)
+  shape          PlateShape      @default(RECTANGLE)
+  grossAreaM2    Decimal?        @db.Decimal(14, 6) // required unless RECTANGLE
+  cutoutAreaM2   Decimal         @default(0) @db.Decimal(14, 6) // holes + cut-outs
+  grainDirection GrainDirection? // grain against the canonical Length axis; NULL = unknown (never "none")
+
+  part TakeoffPart @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
+
+  @@unique([partId, partType])
+  @@index([thicknessMm])
+  @@map("plate_props")
+}
+
+/// CONE (truncated when topDiameterMm > 0, pointed when 0).
+model ConeProps {
+  partId           String   @id
+  partType         PartType @default(CONE)
+  bottomDiameterMm Decimal  @db.Decimal(12, 3)
+  topDiameterMm    Decimal  @default(0) @db.Decimal(12, 3)
+  heightMm         Decimal  @db.Decimal(12, 3)
+  thicknessMm      Decimal  @db.Decimal(8, 3)
+
+  part TakeoffPart @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
+
+  @@unique([partId, partType])
+  @@map("cone_props")
+}
+
+/// HOT_ROLLED, FLAT_BAR, BAR and PIPE: a section (shared with stock) cut to a length.
+model LinearPartProps {
+  partId          String         @id
+  partType        PartType
+  sectionId       String
+  sectionCategory LinearCategory
+  lengthMm        Decimal        @db.Decimal(12, 3)
+
+  part    TakeoffPart   @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
+  section LinearSection @relation(fields: [sectionId, sectionCategory], references: [id, category], onDelete: NoAction)
+
+  @@unique([partId, partType])
+  @@index([sectionId])
+  @@map("linear_part_props")
+}
+
+/// ACCESSORY: priced / weighed per unit of the master row's `unit`.
+model AccessoryProps {
+  partId       String   @id
+  partType     PartType @default(ACCESSORY)
+  standard     String? // e.g. "ISO 4017"
+  size         String? // e.g. "M16x60"
+  unitWeightKg Decimal? @db.Decimal(12, 4)
+
+  part TakeoffPart @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
+
+  @@unique([partId, partType])
+  @@map("accessory_props")
+}
+
+/// OPTIONAL outline geometry of a PLATE or CONE flat pattern. Lives in its own table so a part never needs it, and so
+/// it survives the loss of the DXF it came from (`sourceFileId` is SET NULL, the outline stays).
+/// The outline keeps the ORIENTATION of its source (a DXF is not rotated or mirrored to fit a convention); only its
+/// position is free. `extentXMm` / `extentYMm` are its bounding-box extents along its own axes. For a PLATE the
+/// canonical size must agree with them: max(extentX, extentY) = lengthMm and min(extentX, extentY) = widthMm (a deferred
+/// constraint trigger enforces it). The canonical Length axis of the outline is X when extentX >= extentY, otherwise Y.
+/// `extras` carries every source entity the model does not interpret, so nothing is silently discarded.
+model PartGeometry {
+  partId          String         @id
+  partType        PartType
+  source          GeometrySource
+  outline         Json // [{x, y}, …] closed polygon in mm, local axes: X = length, Y = width
+  holes           Json? // [[{x, y}, …], …]
+  shapeParams     Json? // typed shape parameters (validated by zod) when source = SHAPE
+  extras          Json? // lossless carrier for unmodelled source data
+  extentXMm       Decimal        @db.Decimal(12, 3) // outline extent along its OWN X axis (source orientation preserved)
+  extentYMm       Decimal        @db.Decimal(12, 3) // outline extent along its OWN Y axis
+  sourceEntityKey String? // which contour / part of a multi-part DXF
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  part         TakeoffPart @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
+  sourceFileId String?
+  sourceFile   SourceFile? @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+
+  @@unique([partId, partType])
+  @@unique([sourceFileId, sourceEntityKey])
+  @@map("part_geometries")
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Nesting: workspace -> items (references to parts) -> results -> placements / cuts. Nesting never owns a part.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A nesting plan of one kind (2D or 1D) in one project. Holds only settings; parts come in through NestingItem.
+model NestingWorkspace {
+  id        String      @id @default(cuid())
+  kind      NestingKind
+  name      String
+  settings  Json? // engine settings: margins, gaps, kerf … (flexible)
+  version   Int         @default(1) // bumped on every change to items / settings (results record the version they used)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  projectId   String
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdById String?
+  createdBy   User?   @relation("NestingWorkspaceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  items   NestingItem[]
+  results NestingResult[]
+
+  @@unique([projectId, kind, name])
+  @@unique([id, kind])
+  @@map("nesting_workspaces")
+}
+
+/// "This master part is used in this workspace, this many times." Permanent reference to the part; never a copy.
+/// 2D workspaces accept PLATE / CONE parts, 1D workspaces accept HOT_ROLLED / FLAT_BAR / BAR / PIPE (CHECK).
+model NestingItem {
+  id            String      @id @default(cuid())
+  kind          NestingKind
+  partType      PartType
+  quantity      Int // pieces to nest (a Part's own quantity is never modified by nesting)
+  allowRotation Boolean     @default(true)
+  priority      Int         @default(0)
+  version       Int         @default(1)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  workspaceId String
+  workspace   NestingWorkspace @relation(fields: [workspaceId, kind], references: [id, kind], onDelete: Cascade)
+  partId      String
+  part        TakeoffPart      @relation(fields: [partId, partType], references: [id, partType], onDelete: NoAction)
+
+  placements NestingPlacement[]
+  cuts       NestingCut[]
+
+  @@unique([workspaceId, partId])
+  @@unique([id, workspaceId])
+  @@index([partId])
+  @@map("nesting_items")
+}
+
+/// Output of one optimisation run. Immutable once COMPLETED / PARTIAL / FAILED. Derived totals (sheets used,
+/// utilisation, unplaced pieces) are calculated from the placements, not stored.
+model NestingResult {
+  id                      String              @id @default(cuid())
+  kind                    NestingKind
+  status                  NestingResultStatus @default(PENDING)
+  engineName              String?
+  engineVersion           String?
+  config                  Json? // full engine config snapshot
+  basedOnWorkspaceVersion Int // workspace.version the run used; older than the workspace's => stale
+  errorMessage            String?
+  createdAt               DateTime            @default(now())
+  startedAt               DateTime?
+  completedAt             DateTime?
+
+  workspaceId String
+  workspace   NestingWorkspace @relation(fields: [workspaceId, kind], references: [id, kind], onDelete: Cascade)
+  createdById String?
+  createdBy   User?            @relation("NestingResultCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  sheets     NestingSheet[]
+  bars       NestingBar[]
+  placements NestingPlacement[]
+  cuts       NestingCut[]
+
+  @@unique([id, kind])
+  @@unique([id, workspaceId])
+  @@index([workspaceId, createdAt])
+  @@map("nesting_results")
+}
+
+/// 2D: one physical sheet used by a result (dimensions are a snapshot of what was nested on).
+model NestingSheet {
+  id             String          @id @default(cuid())
+  kind           NestingKind     @default(TWO_D)
+  sheetNumber    Int
+  thicknessMm    Decimal         @db.Decimal(8, 3)
+  lengthMm       Decimal         @db.Decimal(12, 3)
+  widthMm        Decimal         @db.Decimal(12, 3)
+  grainDirection GrainDirection? // snapshot of the sheet's grain at the time of the run; NULL = unknown
+  createdAt      DateTime        @default(now())
+
+  resultId    String
+  result      NestingResult  @relation(fields: [resultId, kind], references: [id, kind], onDelete: Cascade)
+  gradeId     String?
+  grade       MaterialGrade? @relation(fields: [gradeId], references: [id], onDelete: NoAction)
+
+  placements NestingPlacement[]
+
+  @@unique([resultId, sheetNumber])
+  @@unique([id, resultId])
+  @@map("nesting_sheets")
+}
+
+/// 2D placement of one instance of an item on a sheet. instanceNo runs 1..item.quantity (service-enforced).
+model NestingPlacement {
+  id          String          @id @default(cuid())
+  instanceNo  Int
+  xMm         Decimal         @db.Decimal(12, 3)
+  yMm         Decimal         @db.Decimal(12, 3)
+  rotationDeg Decimal         @default(0) @db.Decimal(7, 3)
+  origin      PlacementOrigin @default(AUTO)
+  isLocked    Boolean         @default(false)
+  createdAt   DateTime        @default(now())
+
+  workspaceId String
+  resultId    String
+  sheetId     String
+  itemId      String
+  result      NestingResult @relation(fields: [resultId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  sheet       NestingSheet  @relation(fields: [sheetId, resultId], references: [id, resultId], onDelete: Cascade)
+  item        NestingItem   @relation(fields: [itemId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([resultId, itemId, instanceNo])
+  @@index([sheetId])
+  @@index([itemId])
+  @@map("nesting_placements")
+}
+
+/// 1D: one stock bar used by a result.
+model NestingBar {
+  id        String      @id @default(cuid())
+  kind      NestingKind @default(ONE_D)
+  barNumber Int
+  lengthMm  Decimal     @db.Decimal(12, 3)
+  createdAt DateTime    @default(now())
+
+  resultId        String
+  result          NestingResult  @relation(fields: [resultId, kind], references: [id, kind], onDelete: Cascade)
+  sectionId       String
+  sectionCategory LinearCategory
+  section         LinearSection  @relation(fields: [sectionId, sectionCategory], references: [id, category], onDelete: NoAction)
+  gradeId         String?
+  grade           MaterialGrade? @relation(fields: [gradeId], references: [id], onDelete: NoAction)
+
+  cuts NestingCut[]
+
+  @@unique([resultId, barNumber])
+  @@unique([id, resultId])
+  @@map("nesting_bars")
+}
+
+/// 1D cutting allocation: one piece cut from a bar.
+model NestingCut {
+  id         String          @id @default(cuid())
+  instanceNo Int
+  sequence   Int // order along the bar
+  offsetMm   Decimal         @db.Decimal(12, 3) // start position on the bar
+  lengthMm   Decimal         @db.Decimal(12, 3) // piece length cut
+  origin     PlacementOrigin @default(AUTO)
+  isLocked   Boolean         @default(false)
+  createdAt  DateTime        @default(now())
+
+  workspaceId String
+  resultId    String
+  barId       String
+  itemId      String
+  result      NestingResult @relation(fields: [resultId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  bar         NestingBar    @relation(fields: [barId, resultId], references: [id, resultId], onDelete: Cascade)
+  item        NestingItem   @relation(fields: [itemId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([resultId, itemId, instanceNo])
+  @@unique([barId, sequence])
+  @@index([itemId])
+  @@map("nesting_cuts")
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stock, remnants, scrap (foundations — consumption / generation logic is a later phase)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Anything held in stock: standard sheets / bars and reusable REMNANTS. A remnant is a stock row of kind REMNANT that
+/// remembers where it came from (parent stock row and / or the nesting result that produced it).
+
+/// Ledger of stock changes.
+
+/// Material written off as scrap. SHEET scrap carries thickness (+ area or sizes); LINEAR scrap carries section + length.
+
+// Trash of the Part List: a deleted part is really deleted (so no query anywhere has to know about "deleted" rows), but a
+// full copy of it (and of its DXF record) is kept here for 30 days so it can be restored. See part-trash.service.ts.
+model TakeoffPartTrash {
+  id            String   @id @default(cuid())
+  projectId     String
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  drawingId     String // where it was (the drawing may be gone by the time it is restored)
+  drawingNumber String
+  partId        String // the id the part had
+  description   String
+  snapshot      Json // every column of the part
+  deletedAt     DateTime @default(now())
+  deletedById   String?
+
+  @@index([projectId, deletedAt])
+  @@map("takeoff_part_trash")
+}
+
+// Ctrl+Z / Ctrl+Y for the Part List. Every change a person makes to parts is kept as a before / after copy of the rows
+// it touched; undo puts the "before" back, redo the "after". Each person has their own stack per project.
+// See part-undo.service.ts.
+model TakeoffUndo {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId    String
+  label     String // "Edit \"Plate A\"", "Delete 3 parts" ...
+  changes   Json // [{ id, before, after }] — a part row + its DXF record, or null when it did not exist
+  state     String   @default("done") // "done" | "undone"
+  createdAt DateTime @default(now())
+
+  @@index([projectId, userId, createdAt])
+  @@map("takeoff_undo")
+}
+
+// One person edits a project at a time. The lock is taken by the first change (not by opening the project), kept alive
+// by the open page, and released when the page closes, after 15 minutes without a change, or by a manager.
+// While somebody else holds it, every change to the project's Part List and nests is refused (HTTP 423).
+// See project-lock.service.ts.
+model ProjectLock {
+  id          String   @id @default(cuid())
+  projectId   String   @unique
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId      String
+  acquiredAt  DateTime @default(now())
+  lastBeatAt  DateTime @default(now()) // the holder's open page checks in
+  lastWriteAt DateTime @default(now()) // the holder's last change
+  coEditors   String[] @default([]) // people the holder let edit alongside them; cleared whenever the lock is released or taken anew
+
+  @@map("project_locks")
+}
+
+// Who has a project open right now (a heartbeat every ~8 s), so the project's editor can see who is looking and let them edit.
+model ProjectViewer {
+  id         String   @id @default(cuid())
+  projectId  String
+  userId     String
+  lastSeenAt DateTime @default(now())
+
+  @@unique([projectId, userId])
+  @@index([projectId, lastSeenAt])
+  @@map("project_viewers")
+}
+
+// Who has a project's 2D / 1D nest open right now (a heartbeat every ~10 s), so people see each other and
+// do not overwrite each other. See nest-presence.service.ts.
+model NestingPresence {
+  id         String    @id @default(cuid())
+  projectId  String
+  project    Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind       String // "2D" | "1D"
+  userId     String
+  lastSeenAt DateTime  @default(now())
+  lastEditAt DateTime? // the last heartbeat that came while the person was changing the nest
+
+  @@unique([projectId, kind, userId])
+  @@index([projectId, kind, lastSeenAt])
+  @@map("nesting_presence")
+}
+
+// BOQ assemblies. Drawing -> Assembly (PartGroup) -> Part. Groups can nest (a hatch inside a wall):
+//   - without a parent, `qty` is the number of assemblies of this kind in the project;
+//   - with a parent, `qty` is the number needed PER parent assembly.
+// Effective quantity = qty x the parent's effective quantity (see src/server/calc/boq-groups.ts).
+model PartGroup {
+  id        String   @id @default(cuid())
+  code      String
+  name      String
+  dwgNo     String?
+  qty       Int      @default(1)
+  remark    String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  parentId String?
+  parent   PartGroup?  @relation("PartGroupTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children PartGroup[] @relation("PartGroupTree")
+
+  parts TakeoffPart[]
+
+  @@unique([projectId, code])
+  @@index([projectId, sortOrder])
+  @@map("part_groups")
+}
+
+// A work order GROUP: the parts that go to the shop together (e.g. "WO-01 — Gable wall"). Parts point to it with
+// `workOrderGroupId`. This is the planning side; the shop-floor tracking items (WorkOrder / pieces) are separate.
+model WorkOrderGroup {
+  id        String    @id @default(cuid())
+  code      String
+  name      String
+  dueDate   DateTime?
+  remark    String?
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  parts TakeoffPart[]
+
+  @@unique([projectId, code])
+  @@index([projectId, sortOrder])
+  @@map("work_order_groups")
+}
+
+// ----------------------------------------------------------------------------
+// DXF Nesting (Phase 1 — foundation only, no optimization engine yet)
+//
+// This is an ADDITIONAL, optional workflow layered on top of the existing
+// Standard Calculations (TakeoffPart) system above. Nothing above this
+// section changes. A TakeoffPart works exactly as before whether or not it
+// ever gets a DXF attached.
+//
+//   TakeoffPart carries its own DXF columns      (actual uploaded geometry)
+//   Project     --(0..*)--> NestingJob          (a batch of parts to nest)
+//   NestingJob  --(0..*)--> NestingJobItem --> TakeoffPart (reference only,
+//                                               never a duplicate/copy)
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// Nesting Run persistence (Phase 2 — real engine, see nesting-engine.ts /
+// nesting-run.service.ts)
+//
+// A NestingRun is one execution of the deterministic shelf-fit algorithm in
+// src/server/calc/nesting-engine.ts, persisted here by
+// src/server/services/nesting-run.service.ts. No packing/rotation logic
+// lives in this schema file — this only defines the shape results are
+// written into.
+//
+//   NestingJob --(0..*)--> NestingRun  (one execution of the engine)
+//   NestingRun --(0..*)--> NestingSheet    (one physical sheet used by that run)
+//   NestingSheet --(0..*)--> NestingPlacement (one placed piece on that sheet)
+//   NestingPlacement --(1)--> TakeoffPart      (reference only, never a copy)
+//
+// Coordinate convention (applies to NestingPlacement.xMm/yMm/rotationDeg):
+//   - all lengths in millimeters, never pixels or percentages
+//   - sheet origin (0,0) = bottom-left corner of the sheet
+//   - x increases to the right, y increases upward
+//   - xMm/yMm is the placement's origin/anchor point on the sheet
+//   - rotationDeg is measured counter-clockwise from 0; stored as a plain
+//     Float so a future engine is free to use 0/90 only at first and later
+//     support 180/270 or arbitrary angles without a schema change
+//
+// Reproducibility: once a run is COMPLETED, later edits to NestingSource,
+// TakeoffPart, or Standard Calculations must NOT change that run's stored
+// results. NestingSheet therefore snapshots material/thickness/width/length
+// at creation time instead of reading them live off NestingSource.
+// NestingPlacement still references the live TakeoffPart (geometry keeps
+// coming from TakeoffPart.dxfGeometry) — full part-geometry
+// snapshotting is explicitly out of scope for this phase; see report.
+// ----------------------------------------------------------------------------
+
+// Scope of work — a running list of scope entries for a project (not files).
+model ScopeItem {
+  id          String   @id @default(cuid())
+  description String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  createdById String
+  createdBy   User   @relation("ScopeItemCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  // Take-off parts that belong to this scope (Part List -> "Group as Scope").
+  parts TakeoffPart[]
+  estimateItems EstimateItem[]
+
+  @@map("scope_items")
+}
+
+// Notices — a running list of notice entries for a project (not files).
+
+// Meeting minutes — each entry is a meeting date + its status (not a file).
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  action    String // e.g. "CREATE", "UPDATE", "DELETE", "LOGIN"
+  entity    String // e.g. "PROJECT", "CUSTOMER", "DOCUMENT", "USER"
+  entityId  String?
+  detail    String?
+  timestamp DateTime @default(now())
+  // The project the change belongs to (set for the Part List: lets a project show who changed what, even for deleted parts).
+  projectId String?
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, timestamp])
+  @@index([entityId])
+  @@map("activity_logs")
+}
+
+// ----------------------------------------------------------------------------
+// Settings (single-row configuration table, admin managed)
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// Planning & Follow-up (Primavera P6 style schedule)
+// One schedule per project: WBS tree, activities, logic links, calendars,
+// baselines and progress snapshots. Dates are stored as UTC-midnight DateTimes;
+// durations are working days (Float, so 2.5d from P6 survives).
+// `p6Id` / `p6Raw` keep the original Primavera ids and unknown columns so an
+// imported XER can be exported again without losing them.
+// ----------------------------------------------------------------------------
+
+// A frozen copy of every activity's dates, used to measure delay and draw the baseline bars.
+
+// Overall % complete at each progress update — draws the "Actual" S-curve.
+
+// ----------------------------------------------------------------------------
+// Material follow-up (procurement tracking) — project-wide.
+// A PlanMaterial is something the project needs (qty, phase, needed-by date);
+// each PlanMaterialOrder is a purchase against it (supplier, PO, expected and
+// received quantities). Status (not ordered / ordered / partial / delivered / late)
+// is derived from the orders, never stored. Linked to the schedule's WBS phase and
+// activity, but kept at project level so it survives re-importing a schedule.
+// ----------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Quotations (per project): BOQ lines split into supply vs dismantle & install,
+// a status workflow, revisions (same number, higher revision) and an event log.
+// ---------------------------------------------------------------------------
+
+// Folders a user created in a project's Documents screen (the standard tree is built in).
+
+// ----------------------------------------------------------------------------
+// Procurement: suppliers, purchase orders, goods receipts (with heat number / mill
+// certificate reference) and the remnant stock.
+//
+// A purchase order's lines ARE the existing PlanMaterialOrder rows (so the Materials
+// follow-up, its status and the project reports keep working); the order only groups them
+// per supplier and gives them one document number. A goods receipt adds to the received
+// quantity of those lines and records which heat / certificate the steel came with.
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// Production tracking. A work order covers one takeoff part (qty pieces); every piece is
+// followed through cutting → assembly → welding → painting by the time each stage was
+// finished. Progress by weight (tons made ÷ total tons of the project) then drives the
+// schedule's fabrication activities, so the S-curve "actual" is fed by the shop floor.
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// Pricing & Estimation (four stages: Material -> Manufacturing -> Project -> Commercial).
+// One ProjectEstimate per project. It stores INPUTS only; every total is recalculated on the server from these
+// inputs (src/features/estimation/calc.ts). Part List / Nesting data is never copied as data of its own: auto
+// material lines keep a `sourceRef` and the values they had at the last sync, so a user edit never loses the original.
+// ----------------------------------------------------------------------------
+model ProjectEstimate {
+  id        String   @id @default(cuid())
+  currency  String   @default("EGP")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Stage completion (set by "Continue"); the commercial stage is "done" once an offer exists.
+  materialDone      Boolean @default(false)
+  manufacturingDone Boolean @default(false)
+  projectCostDone   Boolean @default(false)
+
+  // Scrap inputs (Scrap Management keeps its own only in the browser; the estimate needs them persisted).
+  scrapUsedLaterPct    Float   @default(0) // 0..1 share of the scrap kept for re-use
+  scrapUsedLaterPrice  Float   @default(0) // EGP/kg value of re-used remnants
+  scrapSellPrice       Float   @default(15) // EGP/kg the rest sells for
+  creditRecoveredScrap Boolean @default(false) // deduct recovered scrap value from the material cost
+
+  // Commercial parameters
+  profitMode        String  @default("MARKUP_ON_COST") // MARKUP_ON_COST | MARGIN_ON_PRICE | FIXED
+  profitValue       Float   @default(0)
+  insuranceMode     String  @default("FIXED") // FIXED | PERCENT
+  insuranceValue    Float   @default(0)
+  taxPct            Float   @default(14)
+  paymentTerms      String?
+  offerValidityDays Int     @default(30)
+  deliveryDays      Int?
+  exclusions        String?
+  commercialNotes   String?
+
+  // v2 commercial parameters. Order of calculation is documented in features/estimation/calc.ts (calcCommercial).
+  discountMode        String  @default("NONE") // NONE | PERCENT | FIXED
+  discountValue       Float   @default(0)
+  discountTiming      String  @default("BEFORE_TAX") // BEFORE_TAX | AFTER_TAX
+  otherChargesLabel   String?
+  otherChargesValue   Float   @default(0)
+  otherChargesTaxable Boolean @default(true)
+  targetSalePrice     Float?
+  advancePct          Float?
+  milestones          String?
+  warrantyMonths      Int?
+  allocationBasis     String  @default("WEIGHT") // how project costs not assigned to an item are spread: WEIGHT | DIRECT_COST | EQUAL
+
+  // v2 sheet identity and workflow: DRAFT -> CALCULATED -> APPROVED. An approved sheet is locked; reopening bumps `version`.
+  sheetNumber  String?
+  version      Int       @default(1)
+  status       String    @default("DRAFT")
+  calculatedAt DateTime?
+  approvedAt   DateTime?
+  approvedById String?
+
+  createdById String
+  updatedById String?
+
+  projectId String  @unique
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  materials    EstimateMaterial[]
+  items        EstimateItem[]
+  subcontracts EstimateSubcontract[]
+  projectCosts EstimateProjectCost[]
+  snapshots    EstimateSnapshot[]
+  audit        EstimateAuditEntry[]
+
+  @@map("project_estimates")
+}
+
+model EstimateMaterial {
+  id          String   @id @default(cuid())
+  source      String // NESTING | PART_LIST | MANUAL
+  sourceRef   String? // stable key of the source row (de-duplicates re-syncs); null for manual lines
+  name        String
+  grade       String?
+  thicknessMm Float?
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Effective values used by the calculation.
+  requiredKg  Float? // null on a manual line = same as purchased
+  purchasedKg Float
+  unitPrice   Float  @default(0) // EGP/kg
+
+  // What the source said at the last sync, and the price suggested by Procurement — never overwritten by user edits.
+  sourceRequiredKg     Float?
+  sourcePurchasedKg    Float?
+  suggestedUnitPrice   Float?
+  suggestedPriceSource String? // PROCUREMENT
+  sourceMissing        Boolean @default(false) // the source row disappeared but the user had edited the line, so it was kept
+
+  // v2: item scope (null = project-level / not tied to one BOQ item), specification, and price provenance.
+  materialType String? // Plate | Pipe | Profile | Flat | Accessory
+  dimensions   String?
+  unit         String  @default("KG")
+  netKg        Float? // net part weight (what the parts weigh), as imported
+  priceSource  String  @default("MANUAL") // MANUAL | PROCUREMENT | STOCK | SCRAP — which price unitPrice currently holds
+  priceOptions Json? // { procurement?, stock?, scrap? } EGP/kg offered by each source at the last sync
+  notes        String?
+
+  itemId String?
+  item   EstimateItem? @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  estimateId String
+  estimate   ProjectEstimate @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+
+  @@unique([estimateId, sourceRef])
+  @@index([itemId])
+  @@index([estimateId, sortOrder])
+  @@map("estimate_materials")
+}
+
+// A manufacturing scope. Linked to a project ScopeItem (weight and pieces come live from its parts) or manual.
+model EstimateItem {
+  id             String   @id @default(cuid())
+  name           String
+  manualWeightKg Float?
+  manualPieces   Int?
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  estimateId String
+  estimate   ProjectEstimate @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+
+  scopeItemId String?
+  scopeItem   ScopeItem? @relation(fields: [scopeItemId], references: [id], onDelete: SetNull)
+
+  notes String?
+
+  operations   EstimateOperation[]
+  materials    EstimateMaterial[]
+  subcontracts EstimateSubcontract[]
+  projectCosts EstimateProjectCost[]
+
+  @@unique([estimateId, scopeItemId])
+  @@index([estimateId, sortOrder])
+  @@map("estimate_items")
+}
+
+model EstimateOperation {
+  id          String   @id @default(cuid())
+  name        String
+  costType    String // FIXED | PERCENTAGE | PER_KG | PER_TON | PER_METER | PER_HOUR | PER_PIECE | PER_HOLE | CUSTOM
+  unit        String   @default("")
+  rate        Float    @default(0)
+  quantity    Float? // null = taken from the item (kg / ton / pieces)
+  percentBase String? // ITEM_OPERATIONS | ITEM_MATERIAL_SHARE (percentage only)
+  selected    Boolean  @default(false)
+  source      String   @default("DEFAULT") // DEFAULT | MANUAL
+  description String?
+  notes       String?
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  itemId String
+  item   EstimateItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId, sortOrder])
+  @@map("estimate_operations")
+}
+
+model EstimateSubcontract {
+  id        String   @id @default(cuid())
+  name      String
+  company   String?
+  unit      String   @default("lot")
+  quantity  Float    @default(1)
+  unitPrice Float    @default(0)
+  notes     String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  // v2: per-item scope (null = whole project), cost method, enable flag.
+  description String?
+  costType    String  @default("PER_UNIT") // FIXED | PERCENTAGE | PER_UNIT
+  percentBase String? // MATERIAL_COST | MANUFACTURING_COST | MATERIAL_PLUS_MANUFACTURING (of the item, or of the project when itemId is null)
+  selected    Boolean @default(true)
+
+  itemId String?
+  item   EstimateItem? @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  estimateId String
+  estimate   ProjectEstimate @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+
+  @@index([estimateId, sortOrder])
+  @@index([itemId])
+  @@map("estimate_subcontracts")
+}
+
+model EstimateProjectCost {
+  id          String   @id @default(cuid())
+  name        String
+  method      String // FIXED | PERCENTAGE | PER_TRIP | PER_TON | PER_TEST | PER_UNIT | CUSTOM
+  unit        String   @default("")
+  quantity    Float? // null = 1 (per ton: the project's total tons)
+  rate        Float    @default(0)
+  percentBase String? // MATERIAL_COST | MANUFACTURING_COST | SUBCONTRACTOR_COST | DIRECT_COST
+  enabled     Boolean  @default(true)
+  source      String   @default("DEFAULT") // DEFAULT | MANUAL
+  category    String   @default("") // Engineering | Quality | Logistics | Installation | Management | Other (free text)
+  notes       String?
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  // null = shared by the whole project (spread over the items by the sheet's allocationBasis); set = belongs to that item only.
+  itemId String?
+  item   EstimateItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+
+  estimateId String
+  estimate   ProjectEstimate @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+
+  @@index([estimateId, sortOrder])
+  @@map("estimate_project_costs")
+}
+
+// One row per generated offer. The offer itself is a normal Quotation (DRAFT — generating never approves anything);
+// each new offer is the next revision of the same quotation number, so earlier revisions (and approved ones) stay as they were.
+// `snapshot` freezes the inputs and totals the offer was priced from.
+
+// Immutable record of one calculation. `inputs` is exactly what calcEstimate() was given, `result` what it returned, so a
+// snapshot can always be re-verified (calcEstimate(inputs) must equal result). Rows are inserted, never updated.
+model EstimateSnapshot {
+  id          String   @id @default(cuid())
+  version     Int
+  kind        String // CALCULATED | APPROVED
+  inputs      Json
+  result      Json
+  costTotal   Decimal  @db.Decimal(18, 2)
+  finalPrice  Decimal  @db.Decimal(18, 2)
+  note        String?
+  createdById String
+  createdAt   DateTime @default(now())
+
+  estimateId String
+  estimate   ProjectEstimate @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+
+  @@index([estimateId, version, createdAt])
+  @@map("estimate_snapshots")
+}
+
+// Who changed what on a pricing sheet. `changes` is a list of { entity, label, field, from, to }.
+model EstimateAuditEntry {
+  id        String   @id @default(cuid())
+  action    String // SAVE | RECALCULATE | APPROVE | REOPEN | SYNC | RESTORE | TEMPLATE | OFFER
+  summary   String
+  changes   Json?
+  version   Int      @default(1)
+  userId    String
+  createdAt DateTime @default(now())
+
+  estimateId String
+  estimate   ProjectEstimate @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+
+  @@index([estimateId, createdAt])
+  @@map("estimate_audit")
+}
+
+// Reusable lines saved by estimators: custom operations, project costs and subcontractor services.
+model EstimateTemplate {
+  id          String   @id @default(cuid())
+  kind        String // OPERATION | PROJECT_COST | SUBCONTRACT
+  name        String
+  data        Json
+  createdById String
+  createdAt   DateTime @default(now())
+
+  @@unique([kind, name])
+  @@map("estimate_templates")
+}
