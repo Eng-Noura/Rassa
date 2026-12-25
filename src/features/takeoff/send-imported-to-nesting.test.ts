@@ -24,20 +24,20 @@ describe("send imported parts to nesting", () => {
   it("a rectangular plate without a DXF is nestable", () => {
     const row = { ...plate({ length: 0.26, width: 0.26 }), qty: 28, dxf: null } as never;
     expect(isNestable(row)).toBe(true);
-    expect(isNestable({ ...(row as object), geometry: { length: 1, width: 1, cutoffFormula: "1" } } as never)).toBe(false);
+    expect(isNestable({ ...(row as object), geometry: { length: 1, width: 1, cutoffFormula: "1" } } as never)).toBe(true); // nested as its outer rectangle
   });
-  it("queues rectangles to 2D and bars to 1D, without any DXF", async () => {
+  it("queues plates to 2D (shaped ones as their outer rectangle) and bars to 1D, without any DXF", async () => {
     const calls: [string[], string][] = [];
     const r = await sendImportedToNesting(
       [plate({ length: 1, width: 0.5 }), { id: "b", description: "IPE", partType: "HOT_ROLLED", geometry: { length: 6 }, areaFormula: null },
        { id: "t", description: "tri", partType: "PLATE", geometry: { length: 1, width: 1 }, areaFormula: "0.5" }],
       (ids, kind) => calls.push([ids, kind]),
     );
-    expect(calls).toEqual([[["p1"], "2D"], [["b"], "1D"]]);
-    expect(r).toEqual({ to2D: 1, to1D: 1, needsDxf: 1 });
+    expect(calls).toEqual([[["p1", "t"], "2D"], [["b"], "1D"]]);
+    expect(r).toEqual({ to2D: 2, to1D: 1, asBox: 1, needsDxf: 0 });
   });
   it("describes what was sent", () => {
-    expect(describeSend({ to2D: 2, to1D: 1, needsDxf: 1 })).toBe("Sent: 2 plate(s) → 2D Nesting, 1 part(s) → 1D Nesting · 1 plate(s) need a DXF");
+    expect(describeSend({ to2D: 2, to1D: 1, asBox: 0, needsDxf: 1 })).toBe("Sent: 2 plate(s) → 2D Nesting, 1 part(s) → 1D Nesting · 1 plate(s) need a DXF");
   });
   it("a nest part sent from the Part List is not taken back as a new part", () => {
     const labels = partListLabelSet([{ drawingNumber: "NESTING", parts: [{ itemNo: 1, description: "PL 260 x 260 x 10" }] }]);

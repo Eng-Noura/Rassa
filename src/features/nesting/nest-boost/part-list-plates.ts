@@ -1,5 +1,5 @@
 import type { TakeoffDrawingRow } from "@/features/takeoff/types";
-import { nestKindOf, nestShapeOf, plainRectangleMm } from "@/features/nesting/part-routing";
+import { nestKindOf, nestShapeOf, plainRectangleMm, plateBoxMm } from "@/features/nesting/part-routing";
 import { addFileParts, addManualPart, parseDXF, type Counters, type Group, type Pt } from "./engine";
 import { UNIT_SCALE } from "./nest-helpers";
 
@@ -41,8 +41,9 @@ export async function collectPartListPlates(
         text += `${label}: ${part.qty} pcs, ${part.material ? `${part.material}, ` : ""}${part.thicknessMm ?? "?"} mm → typed-in ${typed.kind} outline\n`;
         continue;
       }
-      // A plain Length x Width plate with no DXF is nested straight from its size (mm, scale 1).
-      const rect = !part.dxf?.valid ? plainRectangleMm(part) : null;
+      // A plate with no DXF is nested from its outer Length x Width (mm, scale 1).
+      const rect = !part.dxf?.valid ? plateBoxMm(part) : null;
+      const boxOnly = !!rect && !plainRectangleMm(part);
       if (!rect) {
         if (!part.dxf) { skipped.push(`${label}: no DXF`); continue; }
         if (!part.dxf.valid) { skipped.push(`${label}: DXF invalid`); continue; }
@@ -68,7 +69,7 @@ export async function collectPartListPlates(
       seen.add(part.id);
       ok++;
       const matLbl = part.material ? `${part.material}, ` : "";
-      text += `${label}: ${part.qty} pcs, ${matLbl}${part.thicknessMm ?? "?"} mm → ${added.count} contour(s)\n`;
+      text += `${label}: ${part.qty} pcs, ${matLbl}${part.thicknessMm ?? "?"} mm → ${boxOnly ? "outer rectangle only (cutting needs a DXF)" : `${added.count} contour(s)`}\n`;
     }
   }
 

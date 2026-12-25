@@ -18,6 +18,8 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+  // Direct (non-pooled) connection, used by Prisma Migrate.
+  directUrl = env("DIRECT_URL")
 }
 
 // ----------------------------------------------------------------------------

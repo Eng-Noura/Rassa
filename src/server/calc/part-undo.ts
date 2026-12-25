@@ -16,15 +16,20 @@ export type Op =
   | { kind: "create"; id: string; snap: Snap }
   | { kind: "update"; id: string; snap: Snap };
 
-// Columns that change on their own (timestamps, the bookkeeping of the nest sync) are not "a change by someone".
-const IGNORED_ROW = new Set(["createdAt", "updatedAt", "nestSyncedQty", "nestSyncedAt"]);
+// Columns that change on their own (timestamps, who saved last) are not "a change by someone".
+const IGNORED_ROW = new Set(["createdAt", "updatedAt", "updatedById", "nestSyncedQty", "nestSyncedAt"]);
 
-const strip = (r: Rec, ignored: Set<string>): Rec => Object.fromEntries(Object.entries(r).filter(([k]) => !ignored.has(k)).sort(([a], [b]) => (a < b ? -1 : 1)));
+// Keys are sorted at every depth: the stored copy comes back from a jsonb column with its keys in another order.
+const normalise = (v: unknown, ignored: Set<string>): unknown => {
+  if (Array.isArray(v)) return v.map((x) => normalise(x, ignored));
+  if (v === null || typeof v !== "object") return v;
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !ignored.has(k)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, normalise(x, ignored)]));
+};
 
 /** Same part, same values (the columns that change by themselves are left out). */
 export function sameState(a: Snap | null, b: Snap | null): boolean {
   if (a === null || b === null) return a === b;
-  return JSON.stringify(strip(a.row, IGNORED_ROW)) === JSON.stringify(strip(b.row, IGNORED_ROW));
+  return JSON.stringify(normalise(a.row, IGNORED_ROW)) === JSON.stringify(normalise(b.row, IGNORED_ROW));
 }
 
 /** The parts whose state differs between the two snapshots (a part missing from a map did not exist). */

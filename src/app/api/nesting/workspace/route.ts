@@ -4,7 +4,7 @@ import { prisma } from "@/server/db/client";
 import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
 import { getWorkspace, getWorkspaceVersion, saveWorkspace, type WorkspaceKind } from "@/server/services/nesting-workspace.service";
 import { getHistoryData, saveHistoryData } from "@/server/services/nesting-history.service";
-import { splitRemovals } from "@/server/services/nest-link.service";
+import { overlayForRead, splitRemovals } from "@/server/services/nest-link.service";
 
 const kindOf = (v: unknown): WorkspaceKind | null => (v === "2D" || v === "1D" ? v : null);
 
@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied;
   if (req.nextUrl.searchParams.get("versionOnly") === "1") return NextResponse.json({ version: await getWorkspaceVersion(projectId!, kind) });
   const ws = await getWorkspace(projectId!, kind);
-  return NextResponse.json(ws ? { data: ws.dataJson, updatedAt: ws.updatedAt, version: ws.version } : { data: null, version: null });
+  return NextResponse.json(ws ? { data: await overlayForRead(projectId!, kind, ws.dataJson), updatedAt: ws.updatedAt, version: ws.version } : { data: null, version: null });
 }
 
 export async function PUT(req: NextRequest) {

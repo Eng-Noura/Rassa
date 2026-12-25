@@ -5,13 +5,13 @@
 // can be undone. The DXF file itself is never removed from storage by a delete, so a restored part gets it back.
 //
 //   trashPart(id)        before a part is deleted   -> returns the trash id (the "Undo" of the toast)
-//   dropTrash(trashId)   the delete failed          -> forget the copy
 //   listTrash(projectId) the Trash dialog            (copies older than TRASH_DAYS are purged first)
 //   restoreFromTrash(id) "Undo" / "Restore"          -> the part is back, with its DXF, assembly / scope / work order
 //
 // A restored part is a normal Part List part again. Its link to a nest row is NOT restored: that row was removed from
 // the nest together with the part, so the part can be sent to the nest again (2D / 1D "Send to Nesting").
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import { logActivity } from "./activity-log.service";
 
@@ -26,7 +26,7 @@ type Rec = Record<string, unknown>;
  */
 export async function reviveRow(saved: Rec, opts: { dropNestLink: boolean }): Promise<Rec> {
   const s = { ...saved };
-  if (opts.dropNestLink) { s.nestKind = null; s.nestPartId = null; s.nestSyncedQty = null; s.nestSyncedAt = null; }
+  if (opts.dropNestLink) { delete s.nestKind; delete s.nestPartId; delete s.nestSyncedQty; delete s.nestSyncedAt; }
   const [group, scope, wo] = await Promise.all([
     typeof s.groupId === "string" ? prisma.partGroup.findUnique({ where: { id: s.groupId }, select: { id: true } }) : null,
     typeof s.scopeId === "string" ? prisma.scopeItem.findUnique({ where: { id: s.scopeId }, select: { id: true } }) : null,
@@ -38,16 +38,41 @@ export async function reviveRow(saved: Rec, opts: { dropNestLink: boolean }): Pr
   return s;
 }
 
+const PROPS = ["plate", "cone", "linear", "accessory", "geometry"] as const;
+
+const withoutNulls = (o: Rec): Rec => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null));
+
+/** A trash snapshot as Prisma create data: the property rows become nested creates (the part supplies their id and type). */
+export function createData(snapshot: Rec): Rec {
+  const data = withoutNulls(snapshot);
+  for (const key of PROPS) {
+    const row = data[key] as Rec | undefined;
+    if (!row) continue;
+    const { partId: _id, partType: _type, ...props } = row;
+    data[key] = { create: withoutNulls(props) };
+  }
+  return data;
+}
+
+/** The same snapshot as update data: empty columns are written as empty; the property rows must be deleted first. */
+export function updateData(snapshot: Rec): Rec {
+  const { id: _id, createdAt: _c, updatedAt: _u, ...data } = createData(snapshot);
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (value === null && !(PROPS as readonly string[]).includes(key)) data[key] = null;
+  }
+  return data;
+}
+
 export class TrashError extends Error {
   constructor(message: string, public status = 409) { super(message); }
 }
 
 /** Copy of the part (its DXF columns come with it) into the trash. Call it right before the delete. */
-export async function trashPart(partId: string, userId: string): Promise<string | null> {
-  const row = await prisma.takeoffPart.findUnique({ where: { id: partId }, include: { drawing: { select: { projectId: true, drawingNumber: true } } } });
+export async function trashPart(partId: string, userId: string, db: Prisma.TransactionClient = prisma): Promise<string | null> {
+  const row = await db.takeoffPart.findUnique({ where: { id: partId }, include: { drawing: { select: { projectId: true, drawingNumber: true } }, plate: true, cone: true, linear: true, accessory: true, geometry: true } });
   if (!row) return null;
   const { drawing, ...part } = row;
-  const copy = await prisma.takeoffPartTrash.create({
+  const copy = await db.takeoffPartTrash.create({
     data: {
       projectId: drawing.projectId,
       drawingId: part.drawingId,
@@ -60,11 +85,6 @@ export async function trashPart(partId: string, userId: string): Promise<string 
     select: { id: true },
   });
   return copy.id;
-}
-
-/** The delete did not happen (e.g. the part is used in a nesting job): the copy is not needed. */
-export async function dropTrash(trashId: string | null): Promise<void> {
-  if (trashId) await prisma.takeoffPartTrash.delete({ where: { id: trashId } }).catch(() => undefined);
 }
 
 export async function listTrash(projectId: string) {
@@ -86,7 +106,7 @@ export async function listTrash(projectId: string) {
       deletedAt: r.deletedAt,
       deletedBy: r.deletedById ? nameOf.get(r.deletedById) ?? null : null,
       partType: typeof s.partType === "string" ? s.partType : null,
-      qty: typeof s.qty === "number" ? s.qty : null,
+      qty: s.quantity == null ? null : Number(s.quantity),
       expiresAt: new Date(r.deletedAt.getTime() + TRASH_DAYS * 24 * 3600 * 1000),
     };
   });
@@ -108,7 +128,13 @@ export async function restoreFromTrash(trashId: string, userId: string) {
   if (taken) delete s.id;
 
   const restored = await prisma.$transaction(async (tx) => {
-    const part = await tx.takeoffPart.create({ data: s as never });
+    // the item number may have been given to a newer part
+    const clash = await tx.takeoffPart.findFirst({ where: { drawingId: t.drawingId, itemNo: s.itemNo as number }, select: { id: true } });
+    if (clash) {
+      const last = await tx.takeoffPart.aggregate({ where: { drawingId: t.drawingId }, _max: { itemNo: true } });
+      s.itemNo = (last._max.itemNo ?? 0) + 1;
+    }
+    const part = await tx.takeoffPart.create({ data: createData(s) as never });
     await tx.takeoffPartTrash.delete({ where: { id: trashId } });
     return part;
   });

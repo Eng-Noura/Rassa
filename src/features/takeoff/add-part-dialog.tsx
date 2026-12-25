@@ -281,6 +281,7 @@ export function AddPartDialog({
       }),
     }).catch(() => null);
     if (!res?.ok) { setBusy(false); toast.error(editing ? "Failed to update the part" : "Failed to add the part"); return; }
+    if (editing && ((await res.clone().json().catch(() => null)) as { dxfRemoved?: boolean } | null)?.dxfRemoved) toast.warning("The size changed, so the old DXF was removed from this part.");
     // Shapes drawn from sizes (arc, cone, triangle, ...) are stored with their outline as a DXF, so "Send to Nesting" can nest them.
     // A plain rectangle needs none (it is nested from its size).
     let dxfFailed = false;
@@ -292,7 +293,7 @@ export function AddPartDialog({
         const fd = new FormData();
         fd.append("file", new File([loopsToDxf(geo.outer, geo.holes)], fileName, { type: "application/dxf" }));
         const up = await fetch(`/api/takeoff/parts/${saved.id}/dxf`, { method: "POST", body: fd });
-        if (!up.ok) dxfFailed = true;
+        if (!up.ok) { dxfFailed = true; toast.error(((await up.json().catch(() => null)) as { error?: string } | null)?.error ?? "DXF upload failed"); }
       } catch { dxfFailed = true; }
     }
     setBusy(false);

@@ -134,7 +134,7 @@ export async function updateGroup(id: string, data: PartGroupInput, userId: stri
       data: { code: data.code, name: data.name, dwgNo: data.dwgNo ?? null, qty: data.qty, remark: data.remark ?? null, parentId: data.parentId ?? null },
     });
     const changed = await recalcGroupedParts(existing.projectId, userId);
-    if (changed) await (await import("./nest-sync.service")).autoSyncAfterBoqChange(existing.projectId, userId); // lazy: nest-sync imports this file
+    if (changed) await (await import("./nest-link.service")).pushSpecsToNestSafe(existing.projectId, userId); // lazy: nest-link imports part-store
     await logActivity({ userId, action: "UPDATE", entity: "PART_GROUP", entityId: id, detail: `${group.code} — qty ${group.qty}${changed ? `, ${changed} part quantities updated` : ""}` });
     return { group, partsUpdated: changed };
   } catch (e) {

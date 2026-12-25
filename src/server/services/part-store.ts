@@ -4,18 +4,19 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import { mapPartInput } from "@/server/calc/part-input-map";
 import type { SectionInput } from "@/server/validators/part-model";
+import { geometryDxfInfo } from "@/server/calc/part-geometry";
 import { canonicalDesignation } from "@/server/calc/part-metrics";
 import { buildDefaultAreaFormula, computeTakeoffPart, type PartType } from "@/server/calc/takeoff";
 import type { TakeoffPartInputData } from "@/server/validators/takeoff";
 
-export const PART_INCLUDE = { plate: true, cone: true, accessory: true, linear: { include: { section: true } }, materialGrade: true } satisfies Prisma.TakeoffPartInclude;
+export const PART_INCLUDE = { plate: true, cone: true, accessory: true, linear: { include: { section: true } }, materialGrade: true, geometry: { include: { sourceFile: true } } } satisfies Prisma.TakeoffPartInclude;
 export type PartRow = Prisma.TakeoffPartGetPayload<{ include: typeof PART_INCLUDE }>;
 
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 const m = (mm: unknown) => num(mm) / 1000;
 
 export function toLegacyPart(row: PartRow) {
-  const { plate, cone, linear, accessory, materialGrade, quantity, partNumber, partType: stored, ...rest } = row;
+  const { plate, cone, linear, accessory, materialGrade, quantity, partNumber, partType: stored, geometry: outlineRow, ...rest } = row;
   let partType: PartType = "ACCESSORY";
   let geometry: Record<string, unknown> = { unit: "pcs", unitWeightKg: accessory?.unitWeightKg == null ? null : Number(accessory.unitWeightKg) };
   let thicknessMm: number | null = null;
@@ -49,7 +50,7 @@ export function toLegacyPart(row: PartRow) {
   const { formulaError: _e, unitArea: _u, ...computed } = computeTakeoffPart({ partType, geometry, qty, thicknessMm, paintSides: rest.paintSides, areaFormula, buyWeightKg });
   return {
     ...rest, partType, geometry, thicknessMm, areaFormula, qty, posNo: partNumber, material: materialGrade?.grade ?? null,
-    ...computed, buyWeightKg, nestKind: null, nestPartId: null, dxf: null,
+    ...computed, buyWeightKg, nestKind: null, nestPartId: null, dxf: geometryDxfInfo(outlineRow),
   };
 }
 

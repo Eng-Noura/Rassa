@@ -10,7 +10,7 @@
 
 import { prisma } from "@/server/db/client";
 import { diffSnapshots, planApply, undoLabel, type Change, type Rec, type Snap } from "@/server/calc/part-undo";
-import { reviveRow } from "./part-trash.service";
+import { createData, reviveRow, updateData } from "./part-trash.service";
 import { logPartEvents } from "./activity-log.service";
 
 export { undoLabel };
@@ -28,7 +28,7 @@ const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 export async function snapshotParts(ids: string[]): Promise<Map<string, Snap>> {
   const out = new Map<string, Snap>();
   if (!ids.length) return out;
-  const rows = await prisma.takeoffPart.findMany({ where: { id: { in: ids } } });
+  const rows = await prisma.takeoffPart.findMany({ where: { id: { in: ids } }, include: { plate: true, cone: true, linear: true, accessory: true, geometry: true } });
   for (const r of rows) {
     out.set(r.id, json({ row: r as Rec }));
   }
@@ -115,34 +115,46 @@ export async function applyUndoRedo(userId: string, projectId: string, direction
   }
   const prepared = await Promise.all(ops.map(async (o) => (o.kind === "delete" ? o : { ...o, row: await reviveRow(o.snap.row, { dropNestLink: o.kind === "create" }) })));
 
-  const removedFromNest: { id: string; nestKind: string | null; nestPartId: number | null }[] = [];
   try {
-  await prisma.$transaction(async (tx) => {
-    for (const o of prepared) {
-      if (o.kind === "delete") {
-        const p = await tx.takeoffPart.findUnique({ where: { id: o.id }, select: { id: true, nestKind: true, nestPartId: true } });
-        if (p) { removedFromNest.push(p); await tx.takeoffPart.delete({ where: { id: o.id } }); }
-        continue;
+    await prisma.$transaction(async (tx) => {
+      for (const o of prepared) {
+        if (o.kind === "delete") {
+          await tx.takeoffPart.delete({ where: { id: o.id } });
+          continue;
+        }
+        if (o.kind === "create") {
+          const row: Rec = { ...o.row, id: o.id };
+          // the item number may have been given to a newer part
+          const drawingId = String(o.row.drawingId);
+          const clash = await tx.takeoffPart.findFirst({ where: { drawingId, itemNo: o.row.itemNo as number }, select: { id: true } });
+          if (clash) {
+            const last = await tx.takeoffPart.aggregate({ where: { drawingId }, _max: { itemNo: true } });
+            row.itemNo = (last._max.itemNo ?? 0) + 1;
+          }
+          await tx.takeoffPart.create({ data: createData(row) as never });
+          await tx.takeoffPartTrash.deleteMany({ where: { projectId, partId: o.id } }); // it is back: no copy needed in the Trash
+        } else {
+          // the property rows are written again: the part type may differ
+          const where = { partId: o.id };
+          await tx.plateProps.deleteMany({ where });
+          await tx.coneProps.deleteMany({ where });
+          await tx.linearPartProps.deleteMany({ where });
+          await tx.accessoryProps.deleteMany({ where });
+          await tx.partGeometry.deleteMany({ where });
+          await tx.takeoffPart.update({ where: { id: o.id }, data: updateData(o.row) as never });
+        }
       }
-      const { id: _id, createdAt: _c, updatedAt: _u, ...scalars } = o.row;
-      if (o.kind === "create") {
-        await tx.takeoffPart.create({ data: { ...o.row, id: o.id } as never });
-        await tx.takeoffPartTrash.deleteMany({ where: { projectId, partId: o.id } }); // it is back: no copy needed in the Trash
-      } else {
-        await tx.takeoffPart.update({ where: { id: o.id }, data: scalars as never });
-      }
-    }
-    await tx.takeoffUndo.update({ where: { id: entry.id }, data: { state: direction === "undo" ? "undone" : "done" } });
-  });
+      await tx.takeoffUndo.update({ where: { id: entry.id }, data: { state: direction === "undo" ? "undone" : "done" } });
+    });
   } catch (e) {
-    // e.g. the part is already used in a nesting job (the database refuses to delete it)
-    if ((e as { code?: string })?.code === "P2003") throw new UndoError("A part of this step is used in a nesting job, so it cannot be removed. Nothing was changed.");
+    // e.g. the part is used in a nesting workspace (the database refuses to delete it)
+    if ((e as { code?: string })?.code === "P2003") throw new UndoError("A part of this step is used in a nesting workspace, so it cannot be removed. Nothing was changed.");
     throw e;
   }
 
-  // the nests follow the Part List: a deleted part leaves them, a changed name / spec is written into them
+  // the nests follow the Part List
   const nest = await import("./nest-link.service");
-  if (removedFromNest.length) await nest.removePartsFromNests(projectId, userId, removedFromNest);
+  await nest.removePartsFromNests(projectId, userId, ops.filter((o) => o.kind === "delete").map((o) => o.id));
   if (ops.some((o) => o.kind === "update")) await nest.pushSpecsToNestSafe(projectId, userId);
 
   const verb = direction === "undo" ? "Undid" : "Redid";
