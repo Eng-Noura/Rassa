@@ -4,7 +4,7 @@ import { prisma } from "@/server/db/client";
 import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
 import { getWorkspace, getWorkspaceVersion, saveWorkspace, type WorkspaceKind } from "@/server/services/nesting-workspace.service";
 import { getHistoryData, saveHistoryData } from "@/server/services/nesting-history.service";
-import { applyNestSideEffects, overlayForRead, splitRemovals } from "@/server/services/nest-link.service";
+import { splitRemovals } from "@/server/services/nest-link.service";
 
 const kindOf = (v: unknown): WorkspaceKind | null => (v === "2D" || v === "1D" ? v : null);
 
@@ -26,8 +26,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied;
   if (req.nextUrl.searchParams.get("versionOnly") === "1") return NextResponse.json({ version: await getWorkspaceVersion(projectId!, kind) });
   const ws = await getWorkspace(projectId!, kind);
-  // One part = one thing: the nest shows the Part List's name and specs, whatever was stored in the snapshot
-  return NextResponse.json(ws ? { data: await overlayForRead(projectId!, kind, ws.dataJson), updatedAt: ws.updatedAt, version: ws.version } : { data: null, version: null });
+  return NextResponse.json(ws ? { data: ws.dataJson, updatedAt: ws.updatedAt, version: ws.version } : { data: null, version: null });
 }
 
 export async function PUT(req: NextRequest) {
@@ -49,9 +48,8 @@ export async function PUT(req: NextRequest) {
   const locked = await requireProjectEdit(projectId, userId); // somebody else is editing this project: nothing is saved
   if (locked) return locked;
   const baseVersion = Number.isInteger(body?.baseVersion) ? (body.baseVersion as number) : undefined;
-  // The tool lists the parts the person removed (`removedIds`); they leave the snapshot and are deleted from the Part List below.
-  const { data, ids: removedIds } = splitRemovals(body.data);
-  const previous = removedIds.length ? await getWorkspace(projectId!, kind) : null;
+  // `removedIds` only marks rows the person removed; they leave the snapshot.
+  const { data } = splitRemovals(body.data);
   const saved = await saveWorkspace(projectId!, kind, data, userId, baseVersion);
   // 409: the nest changed on the server since this tab loaded it (e.g. a quantity synced from the BOQ)
   if (!saved.ok) {
@@ -60,19 +58,6 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "STALE", version: saved.version, by: by?.name ?? null, byMe: saved.updatedById === userId, at: saved.updatedAt }, { status: 409 });
   }
 
-  // Nest -> Part List: removed parts are deleted there, name / spec edits are written to the part, quantities are synced.
-  let effects = { deleted: 0, blocked: 0, updated: 0 };
-  try {
-    effects = await applyNestSideEffects({ projectId: projectId!, kind, userId, data, removedIds, previousData: previous?.dataJson });
-    // Nest -> Part List, additions: a part / piece that is new in this nest becomes a Part List part right here, on the server,
-    // so the Part List only has to read — no "take parts" button and no browser-side import.
-    const sync = await import("@/server/services/nest-sync.service");
-    if (kind === "2D") await sync.importMissingNestParts(projectId!, userId);
-    else await (await import("@/server/services/nest-1d-import.service")).importMissingNestPieces(projectId!, userId);
-    await sync.autoSyncAfterBoqChange(projectId!, userId);
-  } catch (e) {
-    console.error("[nesting/workspace] carrying the nest changes into the Part List failed", e); // the save itself succeeded
-  }
-  // `version` stays the one of THIS save: if the server wrote into the nest afterwards (quantity push), the tab notices and reloads
-  return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, version: saved.version, ...effects });
+  // Two-way sync between the nest and the Part List is not ported to the new tables yet.
+  return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, version: saved.version, deleted: 0, blocked: 0, updated: 0 });
 }
