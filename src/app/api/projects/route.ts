@@ -1,17 +1,22 @@
-import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { handle } from "@/server/api/estimation-route";
-import { listVersions } from "@/server/services/estimation.service";
+import { createAutoNestingProject } from "@/server/services/nesting-workspace.service";
+import { listProjects } from "@/server/services/project.service";
 
-// GET → the stored snapshots (CALCULATED and APPROVED), newest first, each flagged verified when recomputing its inputs gives its result.
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { session, res } = await requirePermission("pricing.view");
+export async function GET() {
+  const { session, res } = await requirePermission("projects.view");
   if (res) return res;
-  return handle(async () => {
-    const { id } = await params;
-    const denied = await requireOwner(id, session!.user.id);
-    if (denied) return denied;
-    return NextResponse.json({ versions: await listVersions(id) });
-  });
+  return NextResponse.json(await listProjects(session!.user.id));
+}
+
+export async function POST(req: NextRequest) {
+  const { session, res } = await requirePermission("projects.create");
+  if (res) return res;
+
+  const body = await req.json().catch(() => null);
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  if (name.length < 2) return NextResponse.json({ error: "A project name is required" }, { status: 400 });
+
+  const project = await createAutoNestingProject(session!.user.id, session!.user.name ?? "User", undefined, name);
+  return NextResponse.json(project, { status: 201 });
 }
