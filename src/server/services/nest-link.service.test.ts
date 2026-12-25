@@ -13,7 +13,7 @@ vi.mock("./nesting-workspace.service", () => ({
   },
 }));
 
-import { pushSpecsToNestSafe, removePartsFromNests } from "./nest-link.service";
+import { pushSpecsToNestSafe, resetNests } from "./nest-link.service";
 
 describe("Part List -> nest link by partId", () => {
   beforeEach(() => {
@@ -29,8 +29,8 @@ describe("Part List -> nest link by partId", () => {
     expect(nests["2D"].groups[1]).toEqual({ id: 2, name: "nest only", qty: 1 });
   });
 
-  it("removes the rows of a deleted part", async () => {
-    await removePartsFromNests("pr", "u", ["p1"]);
+  it("clears the Part List rows after an edit or delete", async () => {
+    await resetNests("pr", "u");
     expect(nests["2D"].groups.map((g: { id: number }) => g.id)).toEqual([2]);
   });
 });

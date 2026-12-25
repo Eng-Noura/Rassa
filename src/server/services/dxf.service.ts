@@ -6,6 +6,7 @@ import { parseDxf } from "@/server/calc/dxf";
 import { geometryDxfInfo, plateExtents } from "@/server/calc/part-geometry";
 import { logActivity, logPartEvents } from "./activity-log.service";
 import { trackPartChange, undoLabel } from "./part-undo.service";
+import { resetNests } from "./nest-link.service";
 
 // Files are stored in Vercel Blob (serverless functions cannot write to disk). A stored file is never removed here:
 // the Trash and Undo keep references to it, so that a restored part gets its DXF back.
@@ -61,6 +62,7 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
     }),
   );
 
+  await resetNests(projectId, userId);
   await logActivity({ userId, action: "CREATE", entity: "PART_DXF", entityId: part.id, detail: `${file.name} on part ${part.description}` });
   await logPartEvents(userId, projectId, [{ partId: part.id, action: "UPDATE", detail: `"${part.description}": DXF file ${replaced ? "replaced" : "added"}: ${file.name}` }]);
 
@@ -75,6 +77,7 @@ export async function deleteDxf(takeoffPartId: string, userId: string) {
   await trackPartChange({ userId, projectId, label: undoLabel("Remove DXF of", [part.description]), beforeIds: [part.id] }, () =>
     prisma.partGeometry.deleteMany({ where: { partId: part.id } }),
   );
+  await resetNests(projectId, userId);
   await logActivity({ userId, action: "DELETE", entity: "PART_DXF", entityId: part.id, detail: fileName });
   await logPartEvents(userId, projectId, [{ partId: part.id, action: "UPDATE", detail: `"${part.description}": DXF file removed: ${fileName}` }]);
   return part;

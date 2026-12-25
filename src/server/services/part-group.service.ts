@@ -134,7 +134,7 @@ export async function updateGroup(id: string, data: PartGroupInput, userId: stri
       data: { code: data.code, name: data.name, dwgNo: data.dwgNo ?? null, qty: data.qty, remark: data.remark ?? null, parentId: data.parentId ?? null },
     });
     const changed = await recalcGroupedParts(existing.projectId, userId);
-    if (changed) await (await import("./nest-link.service")).pushSpecsToNestSafe(existing.projectId, userId); // lazy: nest-link imports part-store
+    if (changed) await (await import("./nest-link.service")).resetNests(existing.projectId, userId); // lazy: nest-link imports part-store
     await logActivity({ userId, action: "UPDATE", entity: "PART_GROUP", entityId: id, detail: `${group.code} — qty ${group.qty}${changed ? `, ${changed} part quantities updated` : ""}` });
     return { group, partsUpdated: changed };
   } catch (e) {
@@ -186,6 +186,7 @@ async function assignPartsCore(data: AssignPartsInput, userId: string): Promise<
     });
   });
   await prisma.$transaction(writes);
+  if (quantityChanged.length) await (await import("./nest-link.service")).resetNests(data.projectId, userId);
   await logActivity({ userId, action: "UPDATE", entity: "PART_GROUP", entityId: data.groupId, projectId: data.projectId, detail: `${parts.length} parts added${quantityChanged.length ? `, ${quantityChanged.length} quantities adjusted` : ""}` });
   const target = await prisma.partGroup.findUnique({ where: { id: data.groupId }, select: { code: true, name: true } });
   const qtyOf = new Map(quantityChanged.map((q) => [q.partId, q]));

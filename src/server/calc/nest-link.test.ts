@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractEdits, overlayRows, partIdsOfRows, removeRows, takeRemovedIds, type LinkedSpec } from "./nest-link";
+import { clearNest, dropStaleRows, extractEdits, overlayRows, partIdsOfRows, removeRows, takeRemovedIds, type LinkedSpec } from "./nest-link";
 
 const plate = (over: Partial<LinkedSpec> = {}): LinkedSpec => ({
   id: "p1", description: "Drawing55 5802×400", material: "S235JR", thicknessMm: 15, partType: "PLATE", geometry: { width: 0.4, length: 5.802 },
@@ -126,5 +126,36 @@ describe("removeRows / takeRemovedIds", () => {
     expect(r.ids).toEqual([3, 4]);
     expect(r.data).toEqual({ v: 1 });
     expect(takeRemovedIds({ v: 1 }).ids).toEqual([]);
+  });
+});
+
+describe("clearNest", () => {
+  it("drops Part List copies, their pieces and every result; keeps nest-only rows", () => {
+    const d = {
+      groups: [{ id: 1, sn: 1, partId: "p1" }, { id: 2, sn: 2, seg: { role: "child", parentId: 1 } }, { id: 3, sn: 3 }],
+      counters: { id: 4, sn: 3 }, importedIds: ["p1"], result: {}, resS: {}, savedNests: [{}], activeNestId: "n",
+    };
+    expect(clearNest(d, "2D")).toEqual({
+      groups: [{ id: 3, sn: 3 }], counters: { id: 4, sn: 3 }, importedIds: [], result: null, resS: null, savedNests: [], activeNestId: null,
+    });
+  });
+  it("says so when there is nothing to clear", () => {
+    expect(clearNest({ pieces: [{ id: 1 }], result: null }, "1D")).toBeNull();
+  });
+});
+
+describe("dropStaleRows", () => {
+  const revs = new Map([["p1", "v2"], ["p2", "v1"]]);
+  const d = {
+    groups: [{ id: 1, partId: "p1", partRev: "v1" }, { id: 2, partId: "p2", partRev: "v1" }, { id: 3, partId: "deleted", partRev: "v1" }, { id: 4 }],
+    importedIds: ["p1", "p2", "deleted"], result: {}, savedNests: [{ groups: [{ id: 1, partId: "p1", partRev: "v1" }] }],
+  };
+  it("keeps only rows that match the Part List, however they got out of date", () => {
+    const out = dropStaleRows(d, "2D", revs) as typeof d;
+    expect(out.groups.map((g) => g.id)).toEqual([2, 4]);
+    expect(out).toMatchObject({ importedIds: ["p2"], result: null, savedNests: [] });
+  });
+  it("leaves an up-to-date nest alone", () => {
+    expect(dropStaleRows({ groups: [d.groups[1], d.groups[3]], result: {} }, "2D", revs)).toBeNull();
   });
 });

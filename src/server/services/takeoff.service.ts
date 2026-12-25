@@ -4,7 +4,7 @@ import { MAIN_DRAWING, MAIN_DRAWING_TITLE } from "@/server/calc/main-drawing";
 import { logActivity } from "./activity-log.service";
 import { describeChanges } from "@/server/calc/part-changes";
 import { resolvePartQty } from "./part-group.service";
-import { pushSpecsToNestSafe, removePartsFromNests } from "./nest-link.service";
+import { resetNests } from "./nest-link.service";
 import { sameSize } from "@/server/calc/part-geometry";
 import { trackPartChange, undoLabel } from "./part-undo.service";
 import { trashPart } from "./part-trash.service";
@@ -58,6 +58,7 @@ export async function createDrawing(data: TakeoffDrawingInput, userId: string) {
 export async function deleteDrawing(id: string, userId: string) {
   const count = await prisma.takeoffPart.count({ where: { drawingId: id } });
   const drawing = await prisma.takeoffDrawing.delete({ where: { id } });
+  if (count) await resetNests(drawing.projectId, userId);
   await logActivity({
     userId,
     action: "DELETE",
@@ -125,7 +126,7 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
   if (changes.length) {
     await logActivity({ userId, action: "UPDATE", entity: "TAKEOFF_PART", entityId: id, projectId, detail: `"${part.description}": ${changes.join(", ")}` });
   }
-  await pushSpecsToNestSafe(projectId, userId);
+  if (changes.length) await resetNests(projectId, userId);
   return { ...part, dxfRemoved };
 }
 
@@ -150,6 +151,6 @@ export async function deletePart(id: string, userId: string) {
     throw e;
   }
   await logActivity({ userId, action: "DELETE", entity: "TAKEOFF_PART", entityId: id, projectId, detail: `Deleted "${part.description}" — qty ${part.qty}` });
-  await removePartsFromNests(projectId, userId, [id]);
+  await resetNests(projectId, userId);
   return { ...part, undoId, trashId };
 }

@@ -27,6 +27,9 @@ import { childrenOf, commitSegmentation, expandRemoval, patchGroup, removeSegmen
 import type { Plan } from "../segmentation/planner";
 import { decodeSnapshot, encodeSnapshot } from "./persist";
 import { AutosaveBadge, useNestingAutosave } from "../use-nesting-autosave";
+import { useEditLinkedPart } from "../edit-linked-part";
+import { deletePartsInOrder } from "@/features/takeoff/delete-parts";
+import { showUndoToast } from "@/features/takeoff/undo-delete";
 import { PresenceBanner, useNestPresence } from "../use-nest-presence";
 import { OptimizeProgress } from "./optimize-progress";
 import {
@@ -464,6 +467,27 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         ? `Part #${snText(gone[0])} (${gone[0].name}) removed. Press Optimize to re-nest.`
         : `${gone.length} parts removed. Press Optimize to re-nest.`,
     );
+  };
+
+  /** The person's "Remove": a row that came from the Part List deletes that part from the project (Trash + Undo). */
+  const deleteParts = async (requested: number[]) => {
+    const { ids } = expandRemoval(groupsRef.current, requested);
+    const drop = new Set(ids);
+    // a nest-history entry has no Part List behind it
+    const partIds = workspaceId.startsWith("h:") ? [] : groupsRef.current.flatMap((g) => (drop.has(g.id) && g.partId ? [g.partId] : []));
+    if (!partIds.length) return removeParts(requested);
+    if (!(await autosaveRef.current?.saveNow())) {
+      toast.error("Your latest changes are not saved yet — nothing was deleted");
+      return;
+    }
+    const r = await deletePartsInOrder(partIds);
+    if (r.error) toast.error(r.error);
+    await autosaveRef.current?.refresh();
+    if (r.deleted.length) showUndoToast(`${r.deleted.length} part(s) deleted from the project`, workspaceId, r.undoIds, () => {});
+    // what is still listed: rows that exist only in the nest, or that the server could not take out
+    const deleted = new Set(r.deleted);
+    const left = requested.filter((id) => groupsRef.current.some((g) => g.id === id && (!g.partId || deleted.has(g.partId))));
+    if (left.length) removeParts(left);
   };
 
   /** "Approve" in the Segment dialog: the pieces become parts of the nest, the original stays as "Segmented". */
@@ -1236,27 +1260,38 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   // only the selected parts that are on screen are acted on, so a hidden row is never removed by accident
   const checkedVis = visible.filter((g) => checked.has(g.id)).map((g) => g.id);
 
+  const editPart = useEditLinkedPart(workspaceId, autosaveRef);
+  /** A row from the Part List is not edited here: its values open the Part List's own edit dialog. */
+  const isLinked = (g: Group) => !!g.partId && !workspaceId.startsWith("h:");
+  const linkedValue = (g: Group, v: React.ReactNode) => (
+    <button type="button" className="min-w-12 rounded px-2 py-1 text-left text-sm tabular-nums underline decoration-dotted underline-offset-4 hover:bg-muted" title="From the Part List — click to edit the part" onClick={() => editPart.open(g.partId!)}>
+      {v}
+    </button>
+  );
+  const sizeInput = (g: Group, which: "w" | "h", label: string) =>
+    isLinked(g) ? linkedValue(g, Math.round(g[which] * 100) / 100) : <DimInput label={label} value={g[which]} onCommit={(v) => sizeGroup(g, which, v)} />;
+
   /** A piece of a segmented part: its quantity / thickness / material come from the original. */
   const inherited = (v: React.ReactNode) => (
     <span className="inline-block min-w-12 px-2 text-sm tabular-nums text-muted-foreground" title="Same as the original part — change it there">
       {v}
     </span>
   );
-  const thInput = (g: Group) => g.seg?.role === "child" ? inherited(g.th || "—") : (
+  const thInput = (g: Group) => g.seg?.role === "child" ? inherited(g.th || "—") : isLinked(g) ? linkedValue(g, g.th || "—") : (
     <Input
       type="number" min={0} step="any" placeholder="mm" className="h-8 w-full min-w-16 md:w-20"
       value={g.th || ""}
       onChange={(e) => updateGroup(g.id, { th: Number(e.target.value) || 0 })}
     />
   );
-  const matInput = (g: Group) => g.seg?.role === "child" ? inherited(g.material || "—") : (
+  const matInput = (g: Group) => g.seg?.role === "child" ? inherited(g.material || "—") : isLinked(g) ? linkedValue(g, g.material || "—") : (
     <Input
       type="text" placeholder="e.g. S235" className="h-8 w-full min-w-20 md:w-24"
       value={g.material || ""}
       onChange={(e) => updateGroup(g.id, { material: e.target.value })}
     />
   );
-  const qtyInput = (g: Group) => g.seg?.role === "child" ? inherited(g.qty) : (
+  const qtyInput = (g: Group) => g.seg?.role === "child" ? inherited(g.qty) : isLinked(g) ? linkedValue(g, g.qty) : (
     <Input
       type="number" min={0} className="h-8 w-full min-w-16 md:w-20" value={g.qty}
       onChange={(e) => updateGroup(g.id, { qty: Math.max(0, Number(e.target.value) | 0) })}
@@ -2102,9 +2137,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                         </td>
                         <td className="p-1 whitespace-nowrap">
                           <div className="flex items-center gap-1">
-                            <DimInput label={`Length of #${snText(g)}`} value={g.w} onCommit={(v) => sizeGroup(g, "w", v)} />
+                            {sizeInput(g, "w", `Length of #${snText(g)}`)}
                             <span className="text-muted-foreground">×</span>
-                            <DimInput label={`Width of #${snText(g)}`} value={g.h} onCommit={(v) => sizeGroup(g, "h", v)} />
+                            {sizeInput(g, "h", `Width of #${snText(g)}`)}
                           </div>
                         </td>
                         <td className="hidden p-1 2xl:table-cell">{Math.round(g.area)}</td>
@@ -2162,8 +2197,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       </div>
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2">
-                      <Field label="Length (mm)"><DimInput label={`Length of #${snText(g)}`} value={g.w} onCommit={(v) => sizeGroup(g, "w", v)} /></Field>
-                      <Field label="Width (mm)"><DimInput label={`Width of #${snText(g)}`} value={g.h} onCommit={(v) => sizeGroup(g, "h", v)} /></Field>
+                      <Field label="Length (mm)">{sizeInput(g, "w", `Length of #${snText(g)}`)}</Field>
+                      <Field label="Width (mm)">{sizeInput(g, "h", `Width of #${snText(g)}`)}</Field>
                     </div>
                     <div className="mt-2 grid grid-cols-3 gap-2">
                       <Field label="Thick (mm)">{thInput(g)}</Field>
@@ -2339,6 +2374,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         );
       })()}
 
+      {editPart.dialog}
+
       <ConfirmDialog
         open={!!pendingRemove}
         onOpenChange={(v) => !v && setPendingRemove(null)}
@@ -2349,12 +2386,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         }
         description={
           pendingRemove?.some((id) => groups.find((x) => x.id === id)?.seg?.role === "parent")
-            ? "A segmented part is removed together with its pieces. It is also removed from the Part List. The nesting result will be cleared and you'll need to press Optimize again."
-            : "It is also removed from the Part List. The nesting result will be cleared and you'll need to press Optimize again."
+            ? "A segmented part is removed together with its pieces. A part that came from the Part List is also deleted from the project (a copy goes to the Trash). The nesting result will be cleared and you'll need to press Optimize again."
+            : "A part that came from the Part List is also deleted from the project (a copy goes to the Trash). The nesting result will be cleared and you'll need to press Optimize again."
         }
         confirmLabel="Remove"
         onConfirm={() => {
-          if (pendingRemove) removeParts(pendingRemove);
+          if (pendingRemove) void deleteParts(pendingRemove);
           setPendingRemove(null);
         }}
       />
@@ -2503,7 +2540,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Reset all parts?"
-        description="This removes every imported part (from the Part List too) and the current nesting result."
+        description="This clears this nest and its result only. The parts stay in the Part List, and its plates are added to the nest again automatically."
         confirmLabel="Reset all"
         onConfirm={resetAll}
       />

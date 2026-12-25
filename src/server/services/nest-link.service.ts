@@ -1,15 +1,15 @@
 // Part List -> nests. The Part List is the single source of a part's name, specs and quantity. A nest row that was sent
 // from the Part List carries the part's id (`partId`); that id is the whole link (rules: src/server/calc/nest-link.ts).
 //
-//   part edited   -> its rows show the new values (stored after the edit, and overlaid on every read)
-//   part deleted  -> its rows leave the nests
+//   part edited or deleted -> the nests and their results are cleared, and the parts are read again from the Part List
 //
 // Nothing here writes to the Part List: a change or removal made inside a nest stays in the nest.
 
-import { overlayRows, removeRows, takeRemovedIds, type LinkedSpec } from "@/server/calc/nest-link";
+import { clearNest, dropStaleRows, overlayRows, takeRemovedIds, type LinkedSpec } from "@/server/calc/nest-link";
 import type { NestKind } from "@/server/calc/nest-sync";
 import { mutateWorkspace } from "./nesting-workspace.service";
 import { findLegacyParts } from "./part-store";
+import { partRev } from "@/features/nesting/part-rev";
 import { prisma } from "@/server/db/client";
 
 const KINDS: NestKind[] = ["2D", "1D"];
@@ -26,14 +26,11 @@ async function loadSpecs(projectId: string): Promise<LinkedSpec[]> {
   }));
 }
 
-/** What /api/nesting/workspace returns for a project nest: the stored snapshot with the Part List's values. */
-export async function overlayForRead(projectId: string, kind: NestKind, data: unknown): Promise<unknown> {
-  try {
-    return overlayRows(data, kind, await loadSpecs(projectId)).data;
-  } catch (e) {
-    console.error("[nest-link] overlay failed — returning the stored nest", e);
-    return data;
-  }
+/** The snapshot without anything the Part List no longer says; `dropped` tells an open tab to read the nest again. */
+export async function onlyCurrent(projectId: string, kind: NestKind, data: unknown): Promise<{ data: unknown; dropped: boolean }> {
+  const revs = new Map((await findLegacyParts({ drawing: { projectId } })).map((p) => [p.id, partRev(p)]));
+  const clean = dropStaleRows(data, kind, revs);
+  return clean === null ? { data, dropped: false } : { data: clean, dropped: true };
 }
 
 /** Writes the Part List's values into the saved nests. A failure never fails the edit that triggered it. */
@@ -51,18 +48,12 @@ export async function pushSpecsToNestSafe(projectId: string, userId: string): Pr
   }
 }
 
-/** Takes the rows of deleted parts out of both nests (and the now stale results with them). Best effort. */
-export async function removePartsFromNests(projectId: string, userId: string, partIds: string[]): Promise<void> {
-  if (!partIds.length) return;
+/** After a part is edited or deleted: both nests and their results are cleared (see clearNest). Best effort. */
+export async function resetNests(projectId: string, userId: string): Promise<void> {
   try {
-    for (const kind of KINDS) {
-      await mutateWorkspace(projectId, kind, userId, (d) => {
-        const r = removeRows(d, kind, [], partIds);
-        return r.removed.length ? r.data : null;
-      });
-    }
+    for (const kind of KINDS) await mutateWorkspace(projectId, kind, userId, (d) => clearNest(d, kind));
   } catch (e) {
-    console.error("[nest-link] removing parts from the nests failed", e);
+    console.error("[nest-link] clearing the nests failed", e);
   }
 }
 

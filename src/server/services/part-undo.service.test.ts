@@ -28,7 +28,8 @@ vi.mock("@/server/db/client", () => {
   prisma.$transaction = async (fn: (tx: R) => unknown) => fn(prisma);
   return { prisma };
 });
-vi.mock("./nest-link.service", () => ({ removePartsFromNests: vi.fn(), pushSpecsToNestSafe: vi.fn() }));
+const nest = vi.hoisted(() => ({ resetNests: vi.fn() }));
+vi.mock("./nest-link.service", () => nest);
 vi.mock("./activity-log.service", () => ({ logActivity: vi.fn(), logPartEvents: vi.fn() }));
 
 import { applyUndoRedo, trackPartChange } from "./part-undo.service";
@@ -46,6 +47,7 @@ describe("undo / redo on the part model", () => {
     expect(db.parts.get("p1").plate.thicknessMm).toBe("10");
     await step("redo");
     expect(db.parts.get("p1").plate.thicknessMm).toBe("12");
+    expect(nest.resetNests).toHaveBeenLastCalledWith("pr", "u");
   });
 
   it("brings a deleted part back with its properties", async () => {

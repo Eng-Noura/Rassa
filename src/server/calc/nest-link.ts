@@ -200,6 +200,60 @@ export function removeRows(data: unknown, kind: NestKind, ids: number[], partIds
   return { data: out, removed };
 }
 
+/**
+ * After any part is edited or deleted: the nest drops every copy it took from the Part List, and all its results
+ * (current and saved). The open tool then reads the parts again from the Part List. Rows that exist only in the nest,
+ * stock sources and settings are kept. null = there was nothing to clear.
+ */
+export function clearNest(data: unknown, kind: NestKind): unknown | null {
+  const d = data as Record<string, unknown> | null;
+  const key = keyOf(kind);
+  const rows = d?.[key];
+  if (!d || !Array.isArray(rows)) return null;
+  const linked = (rows as Row[]).flatMap((r) => (typeof r?.partId === "string" && r.partId && isNum(r.id) && !isDerived(r, kind) ? [r.id] : []));
+  const kept = linked.length ? (removeRows(d, kind, linked).data as Record<string, unknown>)[key] as Row[] : (rows as Row[]);
+  const saved = Array.isArray(d.savedNests) && d.savedNests.length > 0;
+  const imported = Array.isArray(d.importedIds) && d.importedIds.length > 0;
+  if (!linked.length && !d.result && !d.resS && !saved && !imported) return null;
+  const counterKey = kind === "2D" ? "counters" : "pieceCounters";
+  const counter = d[counterKey] as { id: number; sn: number } | undefined;
+  return {
+    ...d,
+    [key]: kept,
+    // row ids keep growing; the numbers shown start again after the rows that stayed
+    ...(counter ? { [counterKey]: { id: counter.id, sn: Math.max(0, ...kept.map((r) => (isNum(r.sn) ? r.sn : 0))) } } : {}),
+    importedIds: [],
+    result: null,
+    resS: null,
+    ...(kind === "2D" ? { savedNests: [], activeNestId: null } : {}),
+  };
+}
+
+/**
+ * The guarantee that a nest never shows anything but the Part List: a row taken from a part is kept only while its
+ * stamp (`partRev`) equals the part's current one. Deleted or changed in ANY way -> the row goes, with the results,
+ * and the open tool reads the part again. `revs` = current stamp per part id. null = nothing is out of date.
+ */
+export function dropStaleRows(data: unknown, kind: NestKind, revs: Map<string, string>): unknown | null {
+  const d = data as Record<string, unknown> | null;
+  const rows = d?.[keyOf(kind)];
+  if (!d || !Array.isArray(rows)) return null;
+  const isStale = (r: Row) => typeof r?.partId === "string" && !!r.partId && !isDerived(r, kind) && revs.get(r.partId) !== r.partRev;
+  const saved = Array.isArray(d.savedNests) ? (d.savedNests as { groups?: Row[] }[]) : [];
+  const freshSaved = saved.filter((n) => !(n.groups ?? []).some(isStale));
+  const stale = (rows as Row[]).filter(isStale);
+  if (!stale.length && freshSaved.length === saved.length) return null;
+  const ids = stale.flatMap((r) => (isNum(r.id) ? [r.id] : []));
+  const out = { ...(removeRows(d, kind, ids).data as Record<string, unknown>) };
+  const gone = new Set(stale.map((r) => r.partId));
+  if (Array.isArray(out.importedIds)) out.importedIds = out.importedIds.filter((id) => !gone.has(id as string));
+  if (kind === "2D" && Array.isArray(d.savedNests)) {
+    out.savedNests = freshSaved;
+    out.activeNestId = null;
+  }
+  return out;
+}
+
 /** The Part List parts that the given nest rows were sent from (1D `partId`), read from the snapshot as it was BEFORE they were removed. */
 export function partIdsOfRows(data: unknown, kind: NestKind, ids: number[]): string[] {
   const rows = (data as Record<string, unknown> | null)?.[keyOf(kind)];

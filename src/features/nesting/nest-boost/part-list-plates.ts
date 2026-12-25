@@ -2,6 +2,7 @@ import type { TakeoffDrawingRow } from "@/features/takeoff/types";
 import { nestKindOf, nestShapeOf, plainRectangleMm, plateBoxMm } from "@/features/nesting/part-routing";
 import { addFileParts, addManualPart, parseDXF, type Counters, type Group, type Pt } from "./engine";
 import { UNIT_SCALE } from "./nest-helpers";
+import { partRev } from "../part-rev";
 
 /** Turns the plates of the Part List into nest rows. `seen` and `cnt` are updated as plates are added. */
 export async function collectPartListPlates(
@@ -35,7 +36,7 @@ export async function collectPartListPlates(
         const added = addManualPart(gs, typed, { name: label, th: part.thicknessMm ?? 0, material: part.material ?? "", qty: part.qty }, cnt);
         if ("error" in added) { skipped.push(`${label}: ${added.error}`); continue; }
         // link the row to its Part List part, like every imported plate (name, thickness, material and quantity stay one thing)
-        gs = added.groups.map((g) => (g.id === added.id ? { ...g, partId: part.id } : g));
+        gs = added.groups.map((g) => (g.id === added.id ? { ...g, partId: part.id, partRev: partRev(part) } : g));
         seen.add(part.id);
         ok++;
         text += `${label}: ${part.qty} pcs, ${part.material ? `${part.material}, ` : ""}${part.thicknessMm ?? "?"} mm → typed-in ${typed.kind} outline\n`;
@@ -65,7 +66,7 @@ export async function collectPartListPlates(
         qty: part.qty,
         partId: part.id, // links the row to its Part List part: name, thickness, material and quantity stay one thing
       });
-      gs = added.groups;
+      gs = added.groups.map((g) => (g.partId === part.id ? { ...g, partRev: partRev(part) } : g));
       seen.add(part.id);
       ok++;
       const matLbl = part.material ? `${part.material}, ` : "";

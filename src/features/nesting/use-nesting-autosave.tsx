@@ -124,11 +124,12 @@ export function useNestingAutosave(opts: Options) {
         return;
       }
       if (!res.ok) throw new Error(String(res.status));
-      const saved = (await res.json().catch(() => null)) as { version?: number } | null;
+      const saved = (await res.json().catch(() => null)) as { version?: number; stale?: boolean } | null;
       if (typeof saved?.version === "number") version.current = saved.version;
       lastBody.current = data;
       dirty.current = false;
       latest.current.onSaved?.();
+      if (saved?.stale) { await reload(pid); return; } // the server left out rows the Part List no longer matches
       if (loadedFor.current !== pid) return; // the user already moved on to another workspace
       setSavedAt(Date.now());
       setState("saved");
@@ -142,6 +143,16 @@ export function useNestingAutosave(opts: Options) {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (loadedFor.current) await save(loadedFor.current);
   }, [save]);
+
+  /** Saves what is pending; false = it could not be saved (a reload now would lose it). */
+  const saveNow = React.useCallback(async () => {
+    await flushNow();
+    return !dirty.current;
+  }, [flushNow]);
+  /** Takes the server's copy (after something else, such as deleting a part, rewrote it). */
+  const refresh = React.useCallback(async () => {
+    if (loadedFor.current) await reload(loadedFor.current).catch(() => {});
+  }, [reload]);
   React.useEffect(() => registerFlusher(flushNow), [registerFlusher, flushNow]);
 
   // Load when the project changes (flush the previous project's pending changes first).
@@ -251,7 +262,7 @@ export function useNestingAutosave(opts: Options) {
   /** True once this project's saved nest has been read and put into the tool (anything added automatically must wait for it). */
   const isLoaded = React.useCallback(() => !!projectId && loadedFor.current === projectId && !projectId.startsWith("h:"), [projectId]);
 
-  return { state: projectId ? state : ("idle" as AutosaveState), savedAt, conflict, keepMine, dismissConflict, lastEditAt, isLoaded };
+  return { state: projectId ? state : ("idle" as AutosaveState), savedAt, conflict, keepMine, dismissConflict, lastEditAt, isLoaded, saveNow, refresh };
 }
 
 export function AutosaveBadge({ state, savedAt, projectLabel, conflict, onKeepMine, onDismiss }: {

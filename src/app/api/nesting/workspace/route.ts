@@ -4,7 +4,7 @@ import { prisma } from "@/server/db/client";
 import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
 import { getWorkspace, getWorkspaceVersion, saveWorkspace, type WorkspaceKind } from "@/server/services/nesting-workspace.service";
 import { getHistoryData, saveHistoryData } from "@/server/services/nesting-history.service";
-import { overlayForRead, splitRemovals } from "@/server/services/nest-link.service";
+import { onlyCurrent, splitRemovals } from "@/server/services/nest-link.service";
 
 const kindOf = (v: unknown): WorkspaceKind | null => (v === "2D" || v === "1D" ? v : null);
 
@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied;
   if (req.nextUrl.searchParams.get("versionOnly") === "1") return NextResponse.json({ version: await getWorkspaceVersion(projectId!, kind) });
   const ws = await getWorkspace(projectId!, kind);
-  return NextResponse.json(ws ? { data: await overlayForRead(projectId!, kind, ws.dataJson), updatedAt: ws.updatedAt, version: ws.version } : { data: null, version: null });
+  return NextResponse.json(ws ? { data: (await onlyCurrent(projectId!, kind, ws.dataJson)).data, updatedAt: ws.updatedAt, version: ws.version } : { data: null, version: null });
 }
 
 export async function PUT(req: NextRequest) {
@@ -49,7 +49,8 @@ export async function PUT(req: NextRequest) {
   if (locked) return locked;
   const baseVersion = Number.isInteger(body?.baseVersion) ? (body.baseVersion as number) : undefined;
   // `removedIds` only marks rows the person removed; they leave the snapshot.
-  const { data } = splitRemovals(body.data);
+  // out-of-date copies of parts are never stored, whoever sends them (an old tab, "Restore my edits")
+  const { data, dropped } = await onlyCurrent(projectId!, kind, splitRemovals(body.data).data);
   const saved = await saveWorkspace(projectId!, kind, data, userId, baseVersion);
   // 409: the nest changed on the server since this tab loaded it (e.g. a quantity synced from the BOQ)
   if (!saved.ok) {
@@ -59,5 +60,5 @@ export async function PUT(req: NextRequest) {
   }
 
   // Two-way sync between the nest and the Part List is not ported to the new tables yet.
-  return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, version: saved.version, deleted: 0, blocked: 0, updated: 0 });
+  return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, version: saved.version, stale: dropped, deleted: 0, blocked: 0, updated: 0 });
 }

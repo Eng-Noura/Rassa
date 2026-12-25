@@ -34,6 +34,8 @@ export interface Group {
   cid?: number;
   /** Set when the row was sent from the Part List: the id of that Part List part (one part = one thing, see server/calc/nest-link.ts). */
   partId?: string;
+  /** state of the Part List part this row was built from */
+  partRev?: string;
   name: string;
   qty: number;
   /** Plate thickness in mm (0 = unknown). */

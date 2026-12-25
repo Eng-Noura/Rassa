@@ -152,10 +152,8 @@ export async function applyUndoRedo(userId: string, projectId: string, direction
     throw e;
   }
 
-  // the nests follow the Part List
-  const nest = await import("./nest-link.service");
-  await nest.removePartsFromNests(projectId, userId, ops.filter((o) => o.kind === "delete").map((o) => o.id));
-  if (ops.some((o) => o.kind === "update")) await nest.pushSpecsToNestSafe(projectId, userId);
+  // the nests are rebuilt from the Part List
+  await (await import("./nest-link.service")).resetNests(projectId, userId);
 
   const verb = direction === "undo" ? "Undid" : "Redid";
   await logPartEvents(userId, projectId, ops.map((o) => ({

@@ -1,4 +1,5 @@
 "use client";
+import { deletePartsInOrder } from "./delete-parts";
 import { isNestable, nestKindOf } from "@/features/nesting/part-routing";
 import * as React from "react";
 import {
@@ -167,21 +168,14 @@ export function PartsGrid({
     if (mode === null) return null;
     const gone = new Set<string>();
     if (mode === "replace" && existing.length) {
-      const results = await Promise.all(
-        existing.map((r) =>
-          fetch(`/api/takeoff/parts/${r.part.id}`, { method: "DELETE" })
-            .then(async (res) => (res.ok ? ((await res.json().catch(() => ({}))) as { undoId?: string | null }).undoId ?? "" : null))
-            .catch(() => null),
-        ),
-      );
-      const failed = results.filter((x) => x === null).length;
+      const { failed, undoIds } = await deletePartsInOrder(existing.map((r) => r.part.id));
       if (failed) {
         toast.error(`${failed} of ${existing.length} existing part(s) could not be deleted — nothing was imported`);
         onChanged();
         return null;
       }
       existing.forEach((r) => gone.add(r.part.id));
-      showUndoToast(`${existing.length} existing part(s) replaced`, projectId, results.filter((x): x is string => !!x), onChanged);
+      showUndoToast(`${existing.length} existing part(s) replaced`, projectId, undoIds, onChanged);
     }
     const slots = new Map<PartKind, { id: string; next: number }>();
     for (const k of kinds) {
@@ -230,16 +224,8 @@ export function PartsGrid({
   async function handleBulkDelete() {
     setBulkDeleteLoading(true);
     const ids = [...selectedIds];
-    const results = await Promise.all(
-      ids.map((id) =>
-        fetch(`/api/takeoff/parts/${id}`, { method: "DELETE" })
-          .then(async (r) => (r.ok ? ((await r.json().catch(() => ({}))) as { undoId?: string | null }).undoId ?? "" : null))
-          .catch(() => null),
-      ),
-    );
+    const { failed, undoIds } = await deletePartsInOrder(ids);
     setBulkDeleteLoading(false);
-    const failed = results.filter((r) => r === null).length;
-    const undoIds = results.filter((r): r is string => !!r);
     if (failed) toast.error(`${failed} of ${ids.length} item(s) could not be deleted`);
     if (ids.length - failed > 0) showUndoToast(`${ids.length - failed} item(s) deleted`, projectId, undoIds, onChanged);
     setBulkDeleteOpen(false);
