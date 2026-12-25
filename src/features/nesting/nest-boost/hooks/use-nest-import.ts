@@ -12,13 +12,12 @@ type Group,type OptResult,type Settings
 import { ImportEdit, PendingNest, ImportPreview } from "../import-types";
 
 import { applyImportEdits, buildPreview, unclosedWarning } from "../import-preview";
-import { ensureHistoryEntry, type EnsureWorkspace } from "./ensure-history-entry";
 
 type AskImportMode = ReturnType<typeof useImportMode>["ask"];
 
 /** Importing DXF files and exported nest DXFs: read, review in a popup, then add to the parts list / sheets. */
 export function useNestImport({
-  groupsRef, counters, units, cfg, setCfg, resS, resultRef, workspaceId, ensureWorkspace, askImportMode,
+  groupsRef, counters, units, cfg, setCfg, resS, resultRef, askImportMode,
   readSettings, manualResult, setG, setMsg, clearGroups, flashRows, bump,
 }: {
   groupsRef: React.RefObject<Group[]>;
@@ -28,8 +27,6 @@ export function useNestImport({
   setCfg: (c: NestCfg) => void;
   resS: Settings | null;
   resultRef: React.RefObject<OptResult | null>;
-  workspaceId: string;
-  ensureWorkspace: EnsureWorkspace;
   askImportMode: AskImportMode;
   readSettings: (c: NestCfg) => Settings | null;
   manualResult: (S: Settings) => OptResult;
@@ -48,7 +45,7 @@ export function useNestImport({
   // A nest DXF waiting for its thickness / material (asked in a popup instead of a browser prompt).
   const [pendingNest, setPendingNest] = React.useState<PendingNest | null>(null);
 
-  /** Step 1: read the chosen files and show the popup. Nothing is added (and no history entry is created) until "Add". */
+  /** Step 1: read the chosen files and show the popup. Nothing is added until "Add". */
   async function handleFiles(files: File[]) {
     if (!files.length) return;
     const parsedFiles: { f: File; r: ReturnType<typeof parseDXF> }[] = [];
@@ -68,11 +65,6 @@ export function useNestImport({
     setPendingImport(null);
     if (mode === "replace") clearGroups();
     const parsedFiles = pi.files;
-    // Nothing open: the import starts a new entry in the user's history (name + date), auto-saved from now on.
-    if (!workspaceId && parsedFiles.some((x) => x.r.loops.length)) {
-      const first = parsedFiles.find((x) => x.r.loops.length)!.f.name.replace(/\.dxf$/i, "");
-      await ensureHistoryEntry(ensureWorkspace, parsedFiles.length > 1 ? `${first} +${parsedFiles.length - 1}` : first, "this import");
-    }
     let gs = groupsRef.current;
     let text = "";
     let total = 0;
@@ -147,7 +139,6 @@ export function useNestImport({
       toast.error("Check the sheet settings (length, width, margin, spacing).");
       return;
     }
-    if (!workspaceId) await ensureHistoryEntry(ensureWorkspace, f.name.replace(/\.dxf$/i, ""), "this import");
     const added = addNestParts(groupsRef.current, nest.sheets, f.name, counters.current, { th, material });
     if (!cur) setCfg(c);
     const res = manualResult(S);

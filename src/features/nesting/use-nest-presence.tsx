@@ -13,7 +13,7 @@ export function useNestPresence(projectId: string, kind: "2D" | "1D", enabled: b
   const [others, setOthers] = React.useState<Other[]>([]);
 
   React.useEffect(() => {
-    if (!enabled || !projectId || projectId.startsWith("h:")) { setOthers([]); return; } // a history entry belongs to one person
+    if (!enabled || !projectId) { setOthers([]); return; }
     let stopped = false;
     const post = (payload: object) => fetch("/api/nesting/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, kind, ...payload }) });
     const beat = async () => {

@@ -1,7 +1,6 @@
 "use client";
 import * as React from "react";
 import { CheckCircle2, CloudOff, Loader2 } from "lucide-react";
-import { useTakeoffProject } from "@/features/takeoff/project-context";
 
 export type AutosaveState = "idle" | "loading" | "saving" | "saved" | "error" | "reloaded";
 
@@ -18,10 +17,8 @@ export interface SaveConflict {
 
 interface Options {
   kind: "2D" | "1D";
-  /** What to save into: a project id, or `h:<id>` for an entry of the user's nesting history ("" = nothing open). */
+  /** The project to save into ("" = none). */
   workspaceId: string;
-  /** True once if this workspace was just created for the current import (nothing to load yet). */
-  consumeFresh: (workspaceId: string, kind: string) => boolean;
   /** Reads the latest state to store. */
   capture: () => unknown;
   /** Puts a stored snapshot back; `null` = this workspace has none yet (start empty). */
@@ -41,20 +38,12 @@ interface Options {
 
 const DEBOUNCE_MS = 1500;
 
-/** `h:<id>` addresses a history entry, anything else is a project id. */
-const scopeParam = (id: string) => (id.startsWith("h:") ? { historyId: id.slice(2) } : { projectId: id });
-const scopeQuery = (id: string) => {
-  const [k, v] = Object.entries(scopeParam(id))[0];
-  return `${k}=${encodeURIComponent(v)}`;
-};
-
 /**
- * Loads the workspace of the open project / history entry and then auto-saves every change
+ * Loads the workspace of the open project and then auto-saves every change
  * (debounced) to /api/nesting/workspace, so work survives a refresh and can be reopened later.
  */
 export function useNestingAutosave(opts: Options) {
-  const { kind, workspaceId: projectId, deps } = opts; // `projectId` below = the workspace id (project or history)
-  const { registerFlusher } = useTakeoffProject();
+  const { kind, workspaceId: projectId, deps } = opts; // `projectId` below = the workspace id (the project)
   const latest = React.useRef(opts);
   React.useEffect(() => {
     latest.current = opts; // always the newest capture/restore closures, without re-running the effects below
@@ -67,7 +56,7 @@ export function useNestingAutosave(opts: Options) {
   const lastBody = React.useRef("");
   const prevProject = React.useRef("");
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  // version of the project workspace this tab last loaded / saved (history entries are not versioned)
+  // version of the project workspace this tab last loaded / saved
   const version = React.useRef<number | null>(null);
   // the last time the person changed something here (the presence heartbeat tells others "editing now"), and the
   // edits that a refused save set aside, so they can be put back
@@ -78,7 +67,7 @@ export function useNestingAutosave(opts: Options) {
 
   // Reads the workspace again and puts it into the tool — used when the server copy moved on (e.g. the BOQ changed a quantity).
   const reload = React.useCallback(async (pid: string) => {
-    const res = await fetch(`/api/nesting/workspace?${scopeQuery(pid)}&kind=${kind}`);
+    const res = await fetch(`/api/nesting/workspace?projectId=${encodeURIComponent(pid)}&kind=${kind}`);
     if (!res.ok) throw new Error(String(res.status));
     const json = (await res.json()) as { data: unknown | null; version?: number | null };
     if (loadedFor.current !== pid) return;
@@ -93,9 +82,8 @@ export function useNestingAutosave(opts: Options) {
     if (!pid || loadedFor.current !== pid) return;
     const data = JSON.stringify(latest.current.capture());
     if (data === lastBody.current) { dirty.current = false; return; }
-    const scope = JSON.stringify(scopeParam(pid)).slice(1, -1); // "projectId":"…"  or  "historyId":"…"
-    const baseVersion = !pid.startsWith("h:") && version.current !== null ? `,"baseVersion":${version.current}` : "";
-    const body = `{${scope},"kind":"${kind}"${baseVersion},"data":${data}}`;
+    const baseVersion = version.current !== null ? `,"baseVersion":${version.current}` : "";
+    const body = `{"projectId":${JSON.stringify(pid)},"kind":"${kind}"${baseVersion},"data":${data}}`;
     setState("saving");
     try {
       const res = await fetch("/api/nesting/workspace", {
@@ -138,7 +126,6 @@ export function useNestingAutosave(opts: Options) {
     }
   }, [kind, reload]);
 
-  // "Save as project" asks every open tool to write its pending changes first.
   const flushNow = React.useCallback(async () => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (loadedFor.current) await save(loadedFor.current);
@@ -153,7 +140,6 @@ export function useNestingAutosave(opts: Options) {
   const refresh = React.useCallback(async () => {
     if (loadedFor.current) await reload(loadedFor.current).catch(() => {});
   }, [reload]);
-  React.useEffect(() => registerFlusher(flushNow), [registerFlusher, flushNow]);
 
   // Load when the project changes (flush the previous project's pending changes first).
   React.useEffect(() => {
@@ -162,15 +148,14 @@ export function useNestingAutosave(opts: Options) {
     loadedFor.current = "";
     lastBody.current = "";
     if (!projectId) {
-      // the open project / history entry was closed or deleted: empty the tool, ready for a new import
+      // the open project was closed or deleted: empty the tool
       if (prev) { latest.current.restore(null); setState("idle"); setSavedAt(null); }
       return;
     }
-    if (latest.current.consumeFresh(projectId, kind)) { loadedFor.current = projectId; return; }
 
     let cancelled = false;
     setState("loading");
-    fetch(`/api/nesting/workspace?${scopeQuery(projectId)}&kind=${kind}`)
+    fetch(`/api/nesting/workspace?projectId=${encodeURIComponent(projectId)}&kind=${kind}`)
       .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
       .then((json: { data: unknown | null; version?: number | null }) => {
         if (cancelled) return;
@@ -185,7 +170,7 @@ export function useNestingAutosave(opts: Options) {
         loadedAt.current = Date.now();
         mine.current = null; setConflict(null);
         setState("idle");
-        if (!json.data && !prev) { dirty.current = true; void save(projectId); } // adopt work done before choosing a project / entry
+        if (!json.data && !prev) { dirty.current = true; void save(projectId); } // adopt work done before choosing a project
       })
       .catch(() => { if (!cancelled) setState("error"); });
 
@@ -218,7 +203,7 @@ export function useNestingAutosave(opts: Options) {
     if (!projectId || projectId.startsWith("h:")) return;
     if (loadedFor.current !== projectId || dirty.current || latest.current.busy?.() || version.current === null) return;
     try {
-      const r = await fetch(`/api/nesting/workspace?${scopeQuery(projectId)}&kind=${kind}&versionOnly=1`, { cache: "no-store" });
+      const r = await fetch(`/api/nesting/workspace?projectId=${encodeURIComponent(projectId)}&kind=${kind}&versionOnly=1`, { cache: "no-store" });
       if (!r.ok) return;
       const { version: v } = (await r.json()) as { version: number | null };
       if (v !== null && version.current !== null && v !== version.current && !dirty.current) await reload(projectId);

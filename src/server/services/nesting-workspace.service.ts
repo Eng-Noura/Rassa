@@ -1,6 +1,5 @@
 import { prisma } from "@/server/db/client";
 import { logActivity } from "./activity-log.service";
-import { applyQuantityChanges } from "@/server/calc/nest-sync";
 
 export type WorkspaceKind = "2D" | "1D";
 
@@ -113,15 +112,4 @@ export async function mutateWorkspace(projectId: string, kind: WorkspaceKind, _u
     if (hit.count === 1) return true;
   }
   throw new Error("The nest was being saved at the same time — try again");
-}
-
-/** Writes quantities into the project's 2D or 1D nest; returns the nest part ids that were changed. */
-export async function pushQuantitiesToNest(projectId: string, changes: { nestPartId: number; qty: number }[], userId: string, kind: WorkspaceKind = "2D"): Promise<number[]> {
-  let applied: number[] = [];
-  const written = await mutateWorkspace(projectId, kind, userId, (data) => {
-    const r = applyQuantityChanges(data, changes, kind);
-    applied = r.applied;
-    return applied.length ? r.data : null;
-  });
-  return written ? applied : [];
 }

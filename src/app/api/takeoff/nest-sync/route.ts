@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(await getNestSyncStatus(projectId));
 }
 
-// POST { projectId } — applies the nest-side quantity changes to the BOQ and returns the remaining differences.
+// POST { projectId } — writes the Part List's values into the nests and returns the new report. Never changes the Part List.
 export async function POST(req: NextRequest) {
   const { session, res } = await requirePermission("takeoff.edit");
   if (res) return res;

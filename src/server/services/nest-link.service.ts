@@ -14,7 +14,7 @@ import { prisma } from "@/server/db/client";
 
 const KINDS: NestKind[] = ["2D", "1D"];
 
-async function loadSpecs(projectId: string): Promise<LinkedSpec[]> {
+export async function loadSpecs(projectId: string): Promise<LinkedSpec[]> {
   const [parts, drawings] = await Promise.all([
     findLegacyParts({ drawing: { projectId } }),
     prisma.takeoffDrawing.findMany({ where: { projectId }, select: { id: true, drawingNumber: true } }),

@@ -82,7 +82,7 @@ const DEFAULT_MSG =
   "SolidWorks: export the flat pattern / drawing to DXF (File → Save As → DXF). .sldprt can't be read directly.";
 
 export function NestBoost({ active = true }: { active?: boolean } = {}) {
-  const { projectId, nestingQueue, clearNestingQueue, ensureWorkspace, consumeFresh, workspaceId, workspaceLabel } = useTakeoffProject();
+  const { projectId, nestingQueue, clearNestingQueue, workspaceId, workspaceLabel } = useTakeoffProject();
   // Rows added / increased by the last import, highlighted in the parts table for a few seconds.
   const [newIds, setNewIds] = React.useState<Set<number>>(new Set());
   // Filters of the "Parts & quantities" list ("" = no filter on that column)
@@ -304,7 +304,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   };
 
   const fileImport = useNestImport({
-    groupsRef, counters, units, cfg, setCfg, resS, resultRef, workspaceId, ensureWorkspace, askImportMode: importMode.ask,
+    groupsRef, counters, units, cfg, setCfg, resS, resultRef, askImportMode: importMode.ask,
     readSettings, manualResult, setG, setMsg, clearGroups, flashRows, bump,
   });
   const { importing, importFromProject } = usePartListImport({
@@ -450,7 +450,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     flashRows([id]);
   };
 
-  const manual = useManualPart({ groupsRef, counters, workspaceId, ensureWorkspace, setG, setMsg, flashRows });
+  const manual = useManualPart({ groupsRef, counters, setG, setMsg, flashRows });
 
   const removeParts = (requested: number[]) => {
     const { ids, blocked } = expandRemoval(groupsRef.current, requested);
@@ -473,8 +473,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const deleteParts = async (requested: number[]) => {
     const { ids } = expandRemoval(groupsRef.current, requested);
     const drop = new Set(ids);
-    // a nest-history entry has no Part List behind it
-    const partIds = workspaceId.startsWith("h:") ? [] : groupsRef.current.flatMap((g) => (drop.has(g.id) && g.partId ? [g.partId] : []));
+    const partIds = groupsRef.current.flatMap((g) => (drop.has(g.id) && g.partId ? [g.partId] : []));
     if (!partIds.length) return removeParts(requested);
     if (!(await autosaveRef.current?.saveNow())) {
       toast.error("Your latest changes are not saved yet — nothing was deleted");
@@ -873,7 +872,6 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     kind: "2D",
     workspaceId,
     active,
-    consumeFresh,
     capture: () =>
       encodeSnapshot({
         cfg, units, groups: groupsRef.current, counters: counters.current, savedSeq: savedSeq.current,
@@ -1262,7 +1260,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
   const editPart = useEditLinkedPart(workspaceId, autosaveRef);
   /** A row from the Part List is not edited here: its values open the Part List's own edit dialog. */
-  const isLinked = (g: Group) => !!g.partId && !workspaceId.startsWith("h:");
+  const isLinked = (g: Group) => !!g.partId;
   const linkedValue = (g: Group, v: React.ReactNode) => (
     <button type="button" className="min-w-12 rounded px-2 py-1 text-left text-sm tabular-nums underline decoration-dotted underline-offset-4 hover:bg-muted" title="From the Part List — click to edit the part" onClick={() => editPart.open(g.partId!)}>
       {v}
@@ -1525,9 +1523,6 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   label: "1 · Import parts",
                   content: (
                     <div>
-          {!workspaceId && (
-            <p className="mb-3 rounded-lg bg-muted/40 p-2 text-xs text-muted-foreground">No project needed — importing a DXF starts a standalone nest, saved to your history (name + date) and auto-saved. Use “Assign to project” above whenever you want to link it to a project.</p>
-          )}
           <label
             className="flex cursor-pointer flex-col items-center gap-1 rounded-lg border-2 border-dashed border-border p-5 text-center text-sm text-muted-foreground hover:bg-secondary"
             onDragOver={(e) => e.preventDefault()}

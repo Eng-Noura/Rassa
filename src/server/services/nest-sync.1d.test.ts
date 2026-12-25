@@ -1,135 +1,126 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// BOQ <-> 1D nest sync against an in-memory database: one linked HOT_ROLLED part, one 1D workspace.
-interface Part { id: string; nestKind: string; nestPartId: number; qty: number; weightKg: number; thicknessMm: number | null; material: string | null; nestSyncedQty: number | null; groupId: string | null; description: string; partType: string; geometry: unknown; paintSides: number; areaFormula: string | null; buyWeightKg: number | null; qtyPerAssembly: number }
+// Part List -> nest sync (one way) against an in-memory database. The prisma mock has no way to write a Part except the
+// spies below, so any write back into the Part List is caught.
 const db = vi.hoisted(() => ({
-  parts: [] as Part[],
-  ws: { "1D": null as null | { dataJson: unknown; version: number }, "2D": null as null | { dataJson: unknown; version: number } },
-  drawings: [] as { drawingNumber: string; parts: { itemNo: number; description: string }[] }[],
+  parts: [] as Record<string, unknown>[],
+  ws: {} as Record<string, { settings: unknown; version: number; updatedAt: Date } | undefined>,
+  partWrites: [] as string[],
 }));
 
-vi.mock("@/server/db/client", () => ({
-  prisma: {
-    takeoffPart: {
-      findMany: async ({ where }: { where: { nestKind: string } }) => db.parts.filter((p) => p.nestKind === where.nestKind).map((p) => ({ ...p })),
-      update: async ({ where, data }: { where: { id: string }; data: Partial<Part> }) => Object.assign(db.parts.find((p) => p.id === where.id)!, data),
-    },
-    partGroup: { findMany: async () => [] },
-    takeoffDrawing: { findMany: async () => db.drawings },
-    nestingWorkspace: {
-      findUnique: async ({ where }: { where: { projectId_kind: { kind: "1D" | "2D" } } }) => db.ws[where.projectId_kind.kind],
-      updateMany: async ({ where, data }: { where: { kind: "1D" | "2D"; version: number }; data: { dataJson: unknown; version: { increment: number } } }) => {
-        const w = db.ws[where.kind];
-        if (!w || w.version !== where.version) return { count: 0 };
-        w.dataJson = data.dataJson;
-        w.version += data.version.increment;
-        return { count: 1 };
+vi.mock("@/server/db/client", () => {
+  const write = (name: string) => async () => { db.partWrites.push(name); return {}; };
+  return {
+    prisma: {
+      takeoffPart: { create: write("create"), update: write("update"), updateMany: write("updateMany"), delete: write("delete"), deleteMany: write("deleteMany") },
+      takeoffDrawing: { findMany: async () => [{ id: "d", drawingNumber: "A-1" }] },
+      nestingWorkspace: {
+        findUnique: async ({ where }: { where: { projectId_kind_name: { kind: string } } }) => db.ws[where.projectId_kind_name.kind] ?? null,
+        updateMany: async ({ where, data }: { where: { kind: string; version: number }; data: { settings: unknown } }) => {
+          const w = db.ws[where.kind];
+          if (!w || w.version !== where.version) return { count: 0 };
+          w.settings = data.settings;
+          w.version += 1;
+          return { count: 1 };
+        },
       },
     },
-    $transaction: async (ops: Promise<unknown>[]) => Promise.all(ops),
-  },
-}));
-const partEvents: { userId: string; projectId: string | null; events: { partId: string; detail: string }[] }[] = [];
-vi.mock("./activity-log.service", () => ({
-  logActivity: async () => undefined,
-  logPartEvents: async (userId: string, projectId: string | null, events: { partId: string; detail: string }[]) => { partEvents.push({ userId, projectId, events }); },
-}));
+  };
+});
+vi.mock("./part-store", () => ({ findLegacyParts: async () => db.parts.map((p) => ({ ...p })) }));
+vi.mock("./activity-log.service", () => ({ logActivity: async () => undefined }));
 
 import { applyNestSync, getNestSyncStatus } from "./nest-sync.service";
 
-const part = (over: Partial<Part> = {}): Part => ({
-  id: "a", nestKind: "1D", nestPartId: 1, qty: 4, weightKg: 4 * 3 * 22.4, thicknessMm: null, material: "S235", nestSyncedQty: 4, groupId: null,
-  description: "Beam", partType: "HOT_ROLLED", geometry: { profile: "IPE200", length: 3, weightPerMeter: 22.4 }, paintSides: 2, areaFormula: null, buyWeightKg: null, qtyPerAssembly: 1, ...over,
+const part = (over: Record<string, unknown> = {}) => ({
+  id: "a", drawingId: "d", itemNo: 1, description: "Beam", qty: 4, thicknessMm: null, material: "S235", groupId: null,
+  partType: "HOT_ROLLED", geometry: { profile: "IPE200", length: 3, weightPerMeter: 22.4 }, ...over,
 });
-const piece = (id: number, qty: number, over: Record<string, unknown> = {}) => ({ id, sn: id, name: `P${id}`, profile: "IPE200", material: "S235", length: 3000, qty, ...over });
-const nest1d = () => db.ws["1D"]!.dataJson as { pieces: { id: number; qty: number }[]; result: unknown };
+const piece = (id: number, qty: number, over: Record<string, unknown> = {}) => ({ id, sn: id, partId: "a", name: "Beam", profile: "IPE200", material: "S235", length: 3000, qty, ...over });
+const nest1d = () => db.ws.ONE_D!.settings as { pieces: { id: number; qty: number; segment?: unknown }[]; result: unknown };
+const workspace = (settings: unknown, version = 3) => ({ settings, version, updatedAt: new Date(0) });
 
 beforeEach(() => {
-  partEvents.length = 0;
+  db.partWrites = [];
   db.parts = [part()];
-  db.ws = { "1D": { dataJson: { v: 1, pieces: [piece(1, 4)], result: { bars: 1 }, resS: {} }, version: 3 }, "2D": null };
-  db.drawings = [];
+  db.ws = { ONE_D: workspace({ v: 1, pieces: [piece(1, 4)], result: { bars: 1 }, resS: {} }) };
 });
 
-describe("1D nest <-> BOQ quantity sync", () => {
-  it("nest quantity changed -> the BOQ part follows, and its weight is recomputed", async () => {
+describe("Part List -> 1D nest sync", () => {
+  it("a quantity changed in the nest never reaches the Part List; sync restores the Part List's value", async () => {
     nest1d().pieces[0].qty = 6;
+    expect((await getNestSyncStatus("proj")).summary.outdated).toBe(1);
     const r = await applyNestSync("proj", "u");
-    expect(r.applied).toBe(1);
-    expect(db.parts[0]).toMatchObject({ qty: 6, nestSyncedQty: 6 });
-    expect(db.parts[0].weightKg).toBeCloseTo(6 * 3 * 22.4, 6);
-    expect(db.ws["1D"]!.version).toBe(3); // reading from the nest writes nothing into it
-    // the part's own history says who, and what changed
-    expect(partEvents).toHaveLength(1);
-    expect(partEvents[0]).toMatchObject({ userId: "u", projectId: "proj" });
-    expect(partEvents[0].events[0].detail).toContain("qty 4 → 6");
-    expect(partEvents[0].events[0].detail).toContain("1D nest");
+    expect(r.pushed).toBe(1);
+    expect(nest1d().pieces[0].qty).toBe(4);
+    expect(db.parts[0].qty).toBe(4);
+    expect(db.partWrites).toEqual([]);
   });
 
-  it("BOQ quantity changed -> written into the 1D nest (version-checked), the stale cutting result is dropped", async () => {
+  it("Part List quantity changed -> written into the 1D nest (version-checked), the stale cutting result is dropped", async () => {
     db.parts[0].qty = 9;
     const r = await applyNestSync("proj", "u");
     expect(r.pushed).toBe(1);
     expect(nest1d().pieces[0].qty).toBe(9);
     expect(nest1d().result).toBeNull();
-    expect(db.ws["1D"]!.version).toBe(4);
-    expect(db.parts[0].nestSyncedQty).toBe(9);
-    // and nothing is left to do
+    expect(db.ws.ONE_D!.version).toBe(4);
     const again = await applyNestSync("proj", "u");
-    expect([again.applied, again.pushed]).toEqual([0, 0]);
+    expect(again.pushed).toBe(0);
+    expect(db.ws.ONE_D!.version).toBe(4);
   });
 
-  it("both changed to different values -> a conflict is reported, nothing is overwritten", async () => {
+  it("both sides changed -> the Part List wins and is left untouched", async () => {
     nest1d().pieces[0].qty = 5;
     db.parts[0].qty = 7;
-    const r = await applyNestSync("proj", "u");
-    expect(r.summary.conflict).toBe(1);
-    expect([r.applied, r.pushed]).toEqual([0, 0]);
-    expect(nest1d().pieces[0].qty).toBe(5);
+    await applyNestSync("proj", "u");
+    expect(nest1d().pieces[0].qty).toBe(7);
     expect(db.parts[0].qty).toBe(7);
+    expect(db.partWrites).toEqual([]);
   });
 
-  it("a piece removed from the nest leaves an orphan (the part is never deleted)", async () => {
-    db.ws["1D"]!.dataJson = { v: 1, pieces: [] };
+  it("a piece removed from the nest leaves the part in the Part List", async () => {
+    db.ws.ONE_D = workspace({ v: 1, pieces: [] });
     const r = await applyNestSync("proj", "u");
-    expect(r.summary.orphan).toBe(1);
-    expect(db.parts).toHaveLength(1);
+    expect(r.items).toEqual([]);
+    expect(db.partWrites).toEqual([]);
   });
 
   it("a segment with the same id as a real piece is never read or written", async () => {
-    nest1d().pieces.push({ ...piece(1, 1), segment: { index: 1, total: 2 } } as never);
+    nest1d().pieces.push(piece(1, 1, { segment: { index: 1, total: 2 } }));
     db.parts[0].qty = 8;
-    await applyNestSync("proj", "u");
-    const pcs = nest1d().pieces as { qty: number; segment?: unknown }[];
-    expect(pcs[0].qty).toBe(8);
-    expect(pcs[1].qty).toBe(1);
+    const r = await applyNestSync("proj", "u");
+    expect(r.items).toHaveLength(1);
+    expect(nest1d().pieces.map((p) => p.qty)).toEqual([8, 1]);
   });
 
-  it("2D parts and 1D parts are kept apart (a 2D link with the same id is not mixed up)", async () => {
-    db.parts.push(part({ id: "plate", nestKind: "2D", nestPartId: 1, qty: 99, nestSyncedQty: 99, partType: "PLATE" }));
-    db.ws["2D"] = { dataJson: { groups: [{ id: 1, qty: 99, outer: [[0, 0], [1, 0], [1, 1]], th: 5 }] }, version: 1 };
+  it("2D rows and 1D pieces are kept apart even with the same row id", async () => {
+    db.parts.push(part({ id: "plate", description: "Plate", qty: 99, thicknessMm: 5, partType: "PLATE", geometry: {} }));
+    db.ws.TWO_D = workspace({ groups: [{ id: 1, partId: "plate", name: "Plate", material: "S235", th: 5, qty: 99 }] }, 1);
     const r = await applyNestSync("proj", "u");
     expect(r.items).toHaveLength(2);
     expect(r.summary.linked).toBe(2);
-    expect(db.parts.find((p) => p.id === "plate")!.qty).toBe(99);
+    expect(db.ws.TWO_D!.version).toBe(1);
   });
 
-  describe("what is reported as not in the BOQ yet", () => {
-    it("counts a real piece that has no part", async () => {
-      nest1d().pieces.push(piece(2, 1));
-      expect((await getNestSyncStatus("proj")).summary.unlinked).toBe(1);
-    });
-    it("does not count pieces that came from the Part List", async () => {
-      db.drawings = [{ drawingNumber: "A-1", parts: [{ itemNo: 2, description: "Rib" }] }];
-      nest1d().pieces.push(piece(3, 1, { partId: "x" }), piece(4, 1, { name: "A-1 #2 Rib" }));
-      expect((await getNestSyncStatus("proj")).summary.unlinked).toBe(0);
-    });
+  it("a row with no partId is reported and is never imported into the Part List", async () => {
+    nest1d().pieces.push(piece(2, 1, { partId: undefined, name: "Loose" }));
+    const r = await applyNestSync("proj", "u");
+    expect(r.summary.unlinked).toBe(1);
+    expect(nest1d().pieces).toHaveLength(2);
+    expect(db.partWrites).toEqual([]);
+  });
+
+  it("a row whose part was deleted is an orphan: not recreated, not matched by name", async () => {
+    db.parts = [part({ id: "other" })];
+    const r = await applyNestSync("proj", "u");
+    expect(r.summary.orphan).toBe(1);
+    expect(db.ws.ONE_D!.version).toBe(3);
+    expect(db.partWrites).toEqual([]);
   });
 
   it("no nest at all -> hasNest is false and nothing happens", async () => {
-    db.ws = { "1D": null, "2D": null };
+    db.ws = {};
     db.parts = [];
-    const r = await applyNestSync("proj", "u");
-    expect(r).toMatchObject({ hasNest: false, applied: 0, pushed: 0 });
+    expect(await applyNestSync("proj", "u")).toMatchObject({ hasNest: false, pushed: 0, items: [] });
   });
 });

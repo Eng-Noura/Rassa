@@ -175,6 +175,35 @@ export function extractEdits(data: unknown, kind: NestKind, parts: LinkedSpec[],
   return [...edits].map(([partId, patch]) => ({ partId, patch }));
 }
 
+/** How one nest row stands against the Part List (the Part List is always the right side). */
+export interface NestRowState {
+  nestRowId: number;
+  /** null: the row exists only in the nest */
+  partId: string | null;
+  label: string;
+  /** linked: same quantity. outdated: the nest shows another quantity. orphan: the part is not in the project any more. */
+  status: "linked" | "outdated" | "orphan" | "unlinked";
+  nestQty: number | null;
+  partListQty: number | null;
+}
+
+/** Read-only comparison. A row finds its part by `partId` only; names and row numbers are never used. */
+export function nestRowStates(data: unknown, kind: NestKind, parts: LinkedSpec[]): NestRowState[] {
+  const rows = (data as Record<string, unknown> | null)?.[keyOf(kind)];
+  if (!Array.isArray(rows)) return [];
+  const byId = new Map(parts.map((p) => [p.id, p]));
+  return (rows as Row[]).flatMap((row): NestRowState[] => {
+    if (!row || typeof row !== "object" || !isNum(row.id) || isDerived(row, kind)) return [];
+    const nestQty = isNum(row.qty) ? row.qty : null;
+    const name = typeof row.name === "string" ? row.name : "";
+    const partId = typeof row.partId === "string" && row.partId ? row.partId : null;
+    if (!partId) return [{ nestRowId: row.id, partId, label: name, status: "unlinked", nestQty, partListQty: null }];
+    const part = byId.get(partId);
+    if (!part) return [{ nestRowId: row.id, partId, label: name, status: "orphan", nestQty, partListQty: null }];
+    return [{ nestRowId: row.id, partId, label: part.description, status: nestQty === part.qty ? "linked" : "outdated", nestQty, partListQty: part.qty }];
+  });
+}
+
 /** Delete side (Part List -> nest): the rows of these nest ids, plus the pieces / copies that only exist because of them. */
 export function removeRows(data: unknown, kind: NestKind, ids: number[], partIds: string[] = []): { data: unknown; removed: number[] } {
   const key = keyOf(kind);

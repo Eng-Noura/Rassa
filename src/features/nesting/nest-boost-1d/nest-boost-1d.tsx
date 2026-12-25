@@ -243,7 +243,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
   const pieceCounters = React.useRef<Counters1D>({ id: 0, sn: 0 });
   const sourceCounters = React.useRef<Counters1D>({ id: 100000, sn: 0 });
 
-  const { projectId, nestingQueue1D, clearNestingQueue1D, ensureWorkspace, consumeFresh, workspaceId, workspaceLabel } = useTakeoffProject();
+  const { projectId, nestingQueue1D, clearNestingQueue1D, workspaceId, workspaceLabel } = useTakeoffProject();
   const [importing, setImporting] = React.useState(false);
   const [importMsg, setImportMsg] = React.useState("");
   // Takeoff part ids already imported, so pressing Import twice never doubles quantities.
@@ -365,7 +365,6 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
       const anyDxf = parsedDxf.some((x) => !("error" in x.r));
       const dxfMode = anyDxf ? await importMode.ask(piecesRef.current.length) : "add";
       if (dxfMode === null) return;
-      await ensureWorkspaceFor(anyDxf, parsedDxf.find((x) => !("error" in x.r))?.f.name);
       if (dxfMode === "replace") clearPieces();
       let next = piecesRef.current;
       const lines: string[] = [];
@@ -392,22 +391,11 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
     }
   }
 
-  /** Nothing open: an import with usable parts starts a new entry in the user's history (name + date), auto-saved from now on. */
-  async function ensureWorkspaceFor(hasParts: boolean, fileName?: string) {
-    if (workspaceId || !hasParts) return;
-    try {
-      await ensureWorkspace(fileName?.replace(/\.(dxf|csv)$/i, ""));
-    } catch (err) {
-      toast.error(`${err instanceof Error ? err.message : "Could not save this import to your history"} — it will not be auto-saved`);
-    }
-  }
-
   // ---- Auto-save of the whole 1D workspace (parts, sources, settings, result) to the selected project.
   const autosave = useNestingAutosave({
     kind: "1D",
     workspaceId,
     active,
-    consumeFresh,
     capture: () => ({
       v: 1, pieces: piecesRef.current, sources: sourcesRef.current, cfg, result, resS,
       pieceCounters: pieceCounters.current, sourceCounters: sourceCounters.current, importedIds: [...importedIds.current],
@@ -450,7 +438,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
   const editPart = useEditLinkedPart(workspaceId, autosaveRef);
   /** A piece from the Part List is not edited here: its values open the Part List's own edit dialog. */
   const cell = (p: Piece1D, value: React.ReactNode, input: React.ReactNode) =>
-    p.partId && !workspaceId.startsWith("h:") ? (
+    p.partId ? (
       <button type="button" className="rounded px-2 py-1 text-left text-sm tabular-nums underline decoration-dotted underline-offset-4 hover:bg-muted" title="From the Part List — click to edit the part" onClick={() => editPart.open(p.partId!)}>
         {value}
       </button>
@@ -464,7 +452,6 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
     const anyCsv = parsedCsv.some((x) => x.r.pieces.length > 0);
     const csvMode = anyCsv ? await importMode.ask(piecesRef.current.length) : "add";
     if (csvMode === null) return;
-    await ensureWorkspaceFor(anyCsv, parsedCsv.find((x) => x.r.pieces.length > 0)?.f.name);
     if (csvMode === "replace") clearPieces();
     let next: Piece1D[] = piecesRef.current;
     for (const { f, r } of parsedCsv) {
@@ -601,8 +588,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
   /** The person's "Remove": a piece that came from the Part List deletes that part from the project (Trash + Undo). */
   const deletePieces = async (ids: number[]) => {
     const drop = new Set(ids);
-    // a nest-history entry has no Part List behind it
-    const partIds = workspaceId.startsWith("h:") ? [] : piecesRef.current.flatMap((p) => (drop.has(p.id) && p.partId ? [p.partId] : []));
+    const partIds = piecesRef.current.flatMap((p) => (drop.has(p.id) && p.partId ? [p.partId] : []));
     if (!partIds.length) return removePieces(ids);
     if (!(await autosaveRef.current.saveNow())) {
       toast.error("Your latest changes are not saved yet — nothing was deleted");
@@ -826,9 +812,6 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
               paneClassName="p-4"
               tabs={[
                 { id: "import", label: "1 · Import parts", content: <div>
-          {!workspaceId && (
-            <p className="mb-3 rounded-lg bg-muted/40 p-2 text-xs text-muted-foreground">No project selected — importing a CSV / DXF saves it to your history (name + date) and auto-saves into it. Use “Save as project” above when you are done.</p>
-          )}
           <label
             className="flex cursor-pointer flex-col items-center gap-1 rounded-lg border-2 border-dashed border-border p-4 text-center text-sm text-muted-foreground hover:bg-secondary"
             onDragOver={(e) => e.preventDefault()}
