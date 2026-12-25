@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit, projectOf } from "@/server/api/project-guard";
+import { requireProjectEdit, projectOf, requireOwner } from "@/server/api/project-guard";
 import { prisma } from "@/server/db/client";
 import { saveAndParseDxf, deleteDxf } from "@/server/services/dxf.service";
 
 // Streams the stored DXF text back through our own origin so the DXF Nesting
 // tab can import it without depending on the blob host's CORS settings.
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { res } = await requirePermission("takeoff.view");
+  const { session, res } = await requirePermission("takeoff.view");
   if (res) return res;
   const { id } = await params;
+  const denied = await requireOwner(await projectOf.part(id), session!.user.id);
+  if (denied) return denied;
   const part = await prisma.takeoffPart.findUnique({ where: { id }, select: { dxfFilePath: true } });
   if (!part?.dxfFilePath) return NextResponse.json({ error: "No DXF for this part" }, { status: 404 });
   const upstream = await fetch(part.dxfFilePath);

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { prisma } from "@/server/db/client";
-import { requireProjectEdit } from "@/server/api/project-guard";
+import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
 import { getWorkspace, getWorkspaceVersion, saveWorkspace, type WorkspaceKind } from "@/server/services/nesting-workspace.service";
 import { getHistoryData, saveHistoryData } from "@/server/services/nesting-history.service";
 import { applyNestSideEffects, overlayForRead, splitRemovals } from "@/server/services/nest-link.service";
@@ -22,6 +22,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(h.data ? { data: h.data, updatedAt: h.updatedAt } : { data: null });
   }
   // ?versionOnly=1: a cheap poll so an open tab notices that the nest was changed from the BOQ
+  const denied = await requireOwner(projectId, session!.user.id);
+  if (denied) return denied;
   if (req.nextUrl.searchParams.get("versionOnly") === "1") return NextResponse.json({ version: await getWorkspaceVersion(projectId!, kind) });
   const ws = await getWorkspace(projectId!, kind);
   // One part = one thing: the nest shows the Part List's name and specs, whatever was stored in the snapshot

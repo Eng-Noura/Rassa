@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit } from "@/server/api/project-guard";
+import { requireProjectEdit, projectOf } from "@/server/api/project-guard";
 import { importMissingNestPieces, importNestPieces } from "@/server/services/nest-1d-import.service";
 
 const itemSchema = z.object({
@@ -37,6 +37,7 @@ export async function POST(req: NextRequest) {
   // the picked pieces are a change by the person (takes the lock); the automatic import runs when a page opens (does not)
   const locked = await requireProjectEdit(projectId, session!.user.id, { take: !!items });
   if (locked) return locked;
+  if (drawingId && (await projectOf.drawing(drawingId)) !== projectId) return NextResponse.json({ error: "Not found" }, { status: 404 });
   try {
     if (items) {
       if (!drawingId) return NextResponse.json({ error: "drawingId is required" }, { status: 400 });

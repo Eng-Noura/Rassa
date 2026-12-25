@@ -1,3 +1,4 @@
+import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { handle } from "@/server/api/estimation-route";
@@ -10,6 +11,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   if (res) return res;
   return handle(async () => {
     const { id } = await params;
+    const denied = await requireOwner(id, session!.user.id);
+    if (denied) return denied;
     return NextResponse.json(await calculateSheet(id, session!.user.id));
   });
 }

@@ -1,3 +1,4 @@
+import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { handle, readJson } from "@/server/api/estimation-route";
@@ -10,6 +11,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (res) return res;
   return handle(async () => {
     const { id } = await params;
+    const denied = await requireOwner(id, session!.user.id);
+    if (denied) return denied;
     const { materialId } = restoreLineSchema.parse(await readJson(req));
     return NextResponse.json(await restoreMaterialLine(id, materialId, session!.user.id));
   });

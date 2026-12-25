@@ -4,6 +4,16 @@ import { acquireForWrite, getStatus } from "@/server/services/project-lock.servi
 import { prisma } from "@/server/db/client";
 
 /**
+ * Each project is private to the user who created it. Returns a 404 (not 403, so ids can't be probed) for anyone else.
+ * A null id (entity not found) is left for the route to answer.
+ */
+export async function requireOwner(projectId: string | null | undefined, userId: string): Promise<NextResponse | null> {
+  if (!projectId) return null;
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { createdById: true } });
+  return project?.createdById === userId ? null : NextResponse.json({ error: "Not found" }, { status: 404 });
+}
+
+/**
  * Call after `requirePermission` in every route that changes a project's Part List or nests. Takes the project's edit lock
  * for this person (or renews it); returns the 423 response to send when somebody else is editing, else null.
  *
@@ -12,6 +22,8 @@ import { prisma } from "@/server/db/client";
  */
 export async function requireProjectEdit(projectId: string | null | undefined, userId: string, opts: { take?: boolean } = {}): Promise<NextResponse | null> {
   if (!projectId) return null;
+  const denied = await requireOwner(projectId, userId);
+  if (denied) return denied;
   // `take: false` = only refuse while somebody else holds it, without taking it (automatic syncs that run when a page opens)
   const status = opts.take === false ? await getStatus(projectId, userId) : (await acquireForWrite(projectId, userId)).ok ? null : (await getStatus(projectId, userId));
   if (!status || !status.holder || status.mine || status.editor) return null;

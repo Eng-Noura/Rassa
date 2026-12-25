@@ -1,3 +1,4 @@
+import { requireOwner } from "@/server/api/project-guard";
 import { notFound } from "next/navigation";
 import { auth } from "@/server/auth/config";
 import { can } from "@/server/rbac/permissions";
@@ -10,7 +11,8 @@ const fmt = (c: number) => (c / 100).toLocaleString("en-US", { minimumFractionDi
 // build-up (profit, insurance, tax) but not internal material / manufacturing costs.
 export default async function EstimateQuotationPrint({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (!can((await auth())?.user.role, "pricing.view")) notFound();
+  const user = (await auth())?.user;
+  if (!user || !can(user.role, "pricing.view") || (await requireOwner(id, user.id))) notFound();
   let doc;
   try { doc = await getSavedEstimate(id); } catch (e) { if (e instanceof EstimationError) notFound(); throw e; }
   const { totals: t, settings: s, currency: cur } = doc;

@@ -1,52 +1,41 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit, projectOf } from "@/server/api/project-guard";
-import { prisma } from "@/server/db/client";
-import { saveAndParseDxf, deleteDxf } from "@/server/services/dxf.service";
+import { requireProjectEdit, projectOf, requireOwner } from "@/server/api/project-guard";
+import { takeoffPartSchema } from "@/server/validators/takeoff";
+import { deletePart, updatePart } from "@/server/services/takeoff.service";
 
-// Streams the stored DXF text back through our own origin so the DXF Nesting
-// tab can import it without depending on the blob host's CORS settings.
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { res } = await requirePermission("takeoff.view");
-  if (res) return res;
-  const { id } = await params;
-  const part = await prisma.takeoffPart.findUnique({ where: { id }, select: { dxfFilePath: true } });
-  if (!part?.dxfFilePath) return NextResponse.json({ error: "No DXF for this part" }, { status: 404 });
-  const upstream = await fetch(part.dxfFilePath);
-  if (!upstream.ok) return NextResponse.json({ error: "Could not read the stored DXF file" }, { status: 502 });
-  return new NextResponse(await upstream.text(), {
-    headers: { "Content-Type": "application/dxf; charset=utf-8", "Cache-Control": "no-store" },
-  });
-}
+type Ctx = { params: Promise<{ id: string }> };
 
-export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export async function PATCH(req: NextRequest, { params }: Ctx) {
   const { session, res } = await requirePermission("takeoff.edit");
   if (res) return res;
   const { id } = await params;
   const locked = await requireProjectEdit(await projectOf.part(id), session!.user.id);
   if (locked) return locked;
 
-  const form = await req.formData();
-  const file = form.get("file") as File | null;
-  if (!file) return NextResponse.json({ error: "File is required" }, { status: 400 });
-  if (!file.name.toLowerCase().endsWith(".dxf")) {
-    return NextResponse.json({ error: "Only .dxf files are accepted" }, { status: 400 });
-  }
+  const body = await req.json();
+  const parsed = takeoffPartSchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 
+  const target = await requireOwner(await projectOf.drawing(parsed.data.drawingId), session!.user.id);
+  if (target) return target;
+  const part = await updatePart(id, parsed.data, session!.user.id);
+  return NextResponse.json(part);
+}
+
+export async function DELETE(_req: NextRequest, { params }: Ctx) {
+  const { session, res } = await requirePermission("takeoff.delete");
+  if (res) return res;
+  const { id } = await params;
+  const locked = await requireProjectEdit(await projectOf.part(id), session!.user.id);
+  if (locked) return locked;
   try {
-    const dxf = await saveAndParseDxf(id, file, session!.user.id);
-    return NextResponse.json(dxf, { status: 201 });
+    const { trashId, undoId } = await deletePart(id, session!.user.id);
+    // `undoId` = the Ctrl+Z step of this delete (the toast's "Undo"); `trashId` = the copy kept in the Trash
+    return NextResponse.json({ ok: true, trashId, undoId });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to process DXF" }, { status: 400 });
+    const message = err instanceof Error ? err.message : "Failed to delete part";
+    if (message === "NOT_FOUND") return NextResponse.json({ error: "Not found" }, { status: 404 });
+    return NextResponse.json({ error: message }, { status: 409 });
   }
-}
-
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { session, res } = await requirePermission("takeoff.edit");
-  if (res) return res;
-  const { id } = await params;
-  const locked = await requireProjectEdit(await projectOf.part(id), session!.user.id);
-  if (locked) return locked;
-  await deleteDxf(id, session!.user.id);
-  return NextResponse.json({ ok: true });
 }

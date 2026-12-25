@@ -1,3 +1,4 @@
+import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { TAKEOVER_ROLES } from "@/server/calc/project-lock";
@@ -19,6 +20,8 @@ export async function GET(req: NextRequest) {
   if (res) return res;
   const projectId = req.nextUrl.searchParams.get("projectId");
   if (!projectId) return NextResponse.json({ error: "projectId is required" }, { status: 400 });
+  const denied = await requireOwner(projectId, session!.user.id);
+  if (denied) return denied;
   return NextResponse.json(withRights(await getStatus(projectId, session!.user.id), session!.user.role));
 }
 
@@ -28,6 +31,8 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as { projectId?: unknown; action?: unknown; userId?: unknown } | null;
   if (typeof body?.projectId !== "string") return NextResponse.json({ error: "projectId is required" }, { status: 400 });
   const projectId = body.projectId;
+  const denied = await requireOwner(projectId, session!.user.id);
+  if (denied) return denied;
   const userId = session!.user.id;
   const role = session!.user.role;
 

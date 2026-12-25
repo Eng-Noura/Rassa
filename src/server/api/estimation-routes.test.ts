@@ -17,6 +17,9 @@ const m = vi.hoisted(() => {
   };
 });
 
+// Ownership is stubbed here (it reads the database); the refusal case is tested below.
+const owner = vi.hoisted(() => ({ requireOwner: vi.fn(async (): Promise<Response | null> => null) }));
+vi.mock("@/server/api/project-guard", () => owner);
 vi.mock("@/server/api/guard", () => ({
   requirePermission: async (p: string) => {
     m.asked.push(p);

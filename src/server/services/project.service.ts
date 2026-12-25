@@ -4,8 +4,9 @@ import { prisma } from "@/server/db/client";
 import { logActivity } from "./activity-log.service";
 import { planProjectCopy, type ProjectSource } from "@/server/calc/project-copy";
 
-export async function listProjects() {
+export async function listProjects(userId: string) {
   return prisma.project.findMany({
+    where: { createdById: userId },
     include: { createdBy: { select: { name: true } } },
     orderBy: { createdAt: "desc" },
   });

@@ -1,6 +1,7 @@
 import NextAuth from "next-auth";
-import Credentials from "next-auth/providers/credentials";
+import Google from "next-auth/providers/google";
 import bcrypt from "bcryptjs";
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/server/db/client";
 import { authConfig } from "./edge-config";
 
@@ -11,38 +12,37 @@ import { authConfig } from "./edge-config";
 // keep Prisma/bcrypt-dependent config out of it to keep the network
 // boundary lightweight. Proxy uses `./edge-config` instead.
 
+// Optional: ALLOWED_EMAILS="a@gmail.com,b@company.com" limits who can sign in. Empty = any Google account.
+const allowed = (process.env.ALLOWED_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
-  providers: [
-    Credentials({
-      name: "Credentials",
-      credentials: {
-        email: { label: "Email", type: "email" },
-        password: { label: "Password", type: "password" },
-      },
-      async authorize(credentials) {
-        const email = credentials?.email as string | undefined;
-        const password = credentials?.password as string | undefined;
-        if (!email || !password) return null;
+  pages: { signIn: "/login", error: "/login" },
+  providers: [Google],
+  callbacks: {
+    ...authConfig.callbacks,
+    async signIn({ profile }) {
+      const email = profile?.email?.toLowerCase();
+      if (!email || profile?.email_verified !== true) return false;
+      if (allowed.length && !allowed.includes(email)) return false;
 
-        const user = await prisma.user.findUnique({ where: { email } });
-        if (!user || !user.active) return null;
-
-        const valid = await bcrypt.compare(password, user.password);
-        if (!valid) return null;
-
-        await prisma.activityLog.create({
-          data: { userId: user.id, action: "LOGIN", entity: "USER", entityId: user.id },
-        });
-
-        return {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          role: user.role,
-          department: user.department,
-        };
-      },
-    }),
-  ],
+      // First visit creates the account. The password column is required, so it gets an unusable random one.
+      const user = await prisma.user.upsert({
+        where: { email },
+        update: {},
+        create: { email, name: profile.name ?? email, role: "MANAGER", password: await bcrypt.hash(randomUUID(), 10) },
+      });
+      if (!user.active) return false;
+      await prisma.activityLog.create({ data: { userId: user.id, action: "LOGIN", entity: "USER", entityId: user.id } });
+      return true;
+    },
+    async jwt(params) {
+      // Google's own id is not ours: carry the database user in the token.
+      if (params.account?.provider === "google") {
+        const user = await prisma.user.findUniqueOrThrow({ where: { email: params.profile!.email!.toLowerCase() } });
+        params.user = { id: user.id, name: user.name, email: user.email, role: user.role, department: user.department };
+      }
+      return authConfig.callbacks!.jwt!(params);
+    },
+  },
 });

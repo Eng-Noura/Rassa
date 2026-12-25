@@ -1,3 +1,4 @@
+import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { assignHistoryToProject } from "@/server/services/nesting-history.service";
@@ -9,6 +10,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { id } = await params;
   const body = await req.json().catch(() => null);
   if (typeof body?.projectId !== "string" || !body.projectId) return NextResponse.json({ error: "A project is required" }, { status: 400 });
+  const denied = await requireOwner(body.projectId, session!.user.id);
+  if (denied) return denied;
   const project = await assignHistoryToProject(session!.user.id, id, body.projectId);
   if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
   return NextResponse.json(project);
