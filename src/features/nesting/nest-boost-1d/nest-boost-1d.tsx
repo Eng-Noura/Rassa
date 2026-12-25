@@ -520,7 +520,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
             const r = partTo1DPiece(part);
             if ("error" in r) { skipped.push(`${label}: ${r.error}`); continue; }
             // `partId` marks the piece as coming from this part, so Part List never takes it back as a new part
-            next = addPiece(next, { ...r.piece, name: label, partId: part.id }, counters);
+            next = addPiece(next, { ...r.piece, name: part.description, partId: part.id }, counters);
             next = next.map((p) => (p.partId === part.id ? { ...p, partRev: partRev(part) } : p));
             seen.add(part.id);
             ok++;
@@ -1109,7 +1109,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
                       />
                     </th>
                     <th className="p-1">#</th>
-                    <th className="p-1">Name</th>
+                    <th className="p-1">Part Name</th>
                     <th className="p-1">Type</th>
                     <th className="p-1">Profile</th>
                     <th className="p-1">Material</th>
@@ -1138,6 +1138,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
                       </td>
                       <td className="p-1 font-semibold">#{p.sn}</td>
                       <td className="p-1">
+                        <div className="w-40 break-words">
                         {p.name}
                         {segCount > 1 && (
                           <div>
@@ -1149,6 +1150,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
                             </span>
                           </div>
                         )}
+                        </div>
                       </td>
                       <td className="p-1">
                         {cell(p, PART_TYPES_1D.find((t) => t.value === typeOf1D(p.partType))?.label ?? "—", <TypeSelect value={p.partType} onChange={(v) => updatePiece(p.id, { partType: v })} />)}

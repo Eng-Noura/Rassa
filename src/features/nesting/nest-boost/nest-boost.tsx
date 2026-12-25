@@ -2017,9 +2017,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
           {groups.length > 0 && (
             <div className="mb-3 grid grid-cols-2 gap-2 rounded-lg border border-border bg-secondary/30 p-2 md:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] xl:items-end">
-              <Field label="File">
+              <Field label="Part Name">
                 <select className={selectCls} value={eFile} onChange={(e) => setFFile(e.target.value)}>
-                  <option value="">All files ({groups.length})</option>
+                  <option value="">All parts ({groups.length})</option>
                   {fileOpts.map((n) => (
                     <option key={n} value={n}>{n} ({groups.filter((g) => g.name === n).length})</option>
                   ))}
@@ -2108,7 +2108,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       </th>
                       <th className="p-1">#</th>
                       <th className="p-1" />
-                      <th className="p-1">File</th>
+                      <th className="p-1">Part Name</th>
                       <th className="p-1" title="Type a new length / width: the part is scaled to it (Enter to apply)">Size (mm)</th>
                       <th className="hidden p-1 2xl:table-cell">Area</th>
                       <th className="hidden p-1 2xl:table-cell">Holes</th>
@@ -2127,12 +2127,15 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                         <td className="p-1">{rowChecked(g)}</td>
                         <td className="p-1 font-semibold">#{snText(g)}</td>
                         <td className="p-1"><PartThumb g={g} /></td>
-                        <td className="max-w-40 break-all p-1">
+                        <td className="p-1">
+                          {/* fixed width: on a narrow screen the table scrolls sideways instead of squeezing the name away */}
+                          <div className="w-40 break-words">
                           {g.seg?.role === "child" && <span className="mr-1 text-muted-foreground">↳</span>}
                           {g.name}
                           <div>{fitBadge(g)}</div>
                           <div className="text-[10px] text-muted-foreground 2xl:hidden">
                             area {Math.round(g.area)} · {g.holes.length} hole(s) · placed {placed.get(g.id) ?? 0}
+                          </div>
                           </div>
                         </td>
                         <td className="p-1 whitespace-nowrap">

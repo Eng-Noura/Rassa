@@ -1116,6 +1116,7 @@ export function addManualPart(
   const m = groups.find(
     (g) =>
       !g.seg &&
+      !g.partId && // a Part List row keeps its own quantity
       sameGroupName(g.name, o.name) &&
       g.th === th &&
       g.material === material &&

@@ -33,10 +33,11 @@ export async function collectPartListPlates(
       // A curved plate (Arc) typed in the Part List has no DXF: its radius / width / angle give the real outline.
       const typed = !part.dxf?.valid ? nestShapeOf(part) : null;
       if (typed) {
-        const added = addManualPart(gs, typed, { name: label, th: part.thicknessMm ?? 0, material: part.material ?? "", qty: part.qty }, cnt);
+        const added = addManualPart([], typed, { name: part.description, th: part.thicknessMm ?? 0, material: part.material ?? "", qty: part.qty }, cnt);
         if ("error" in added) { skipped.push(`${label}: ${added.error}`); continue; }
         // link the row to its Part List part, like every imported plate (name, thickness, material and quantity stay one thing)
-        gs = added.groups.map((g) => (g.id === added.id ? { ...g, partId: part.id, partRev: partRev(part) } : g));
+        // added to an empty list and appended: two parts with the same description and shape keep a row each
+        gs = [...gs, { ...added.groups[0], partId: part.id, partRev: partRev(part) }];
         seen.add(part.id);
         ok++;
         text += `${label}: ${part.qty} pcs, ${part.material ? `${part.material}, ` : ""}${part.thicknessMm ?? "?"} mm → typed-in ${typed.kind} outline\n`;
@@ -60,7 +61,7 @@ export async function collectPartListPlates(
         loops = parseDXF(await r.text()).loops;
         scale = UNIT_SCALE[part.dxf?.unitsDetected ?? "mm"] ?? +units;
       }
-      const added = addFileParts(gs, loops, label, scale, cnt, {
+      const added = addFileParts(gs, loops, part.description, scale, cnt, {
         th: part.thicknessMm ?? 0,
         material: part.material ?? "",
         qty: part.qty,

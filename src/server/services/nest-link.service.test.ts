@@ -25,7 +25,7 @@ describe("Part List -> nest link by partId", () => {
 
   it("writes the part's values into its row and leaves other rows alone", async () => {
     await pushSpecsToNestSafe("pr", "u");
-    expect(nests["2D"].groups[0]).toMatchObject({ name: "D-1 #1 Base", th: 12, qty: 4, material: "S355" });
+    expect(nests["2D"].groups[0]).toMatchObject({ name: "Base", th: 12, qty: 4, material: "S355" });
     expect(nests["2D"].groups[1]).toEqual({ id: 2, name: "nest only", qty: 1 });
   });
 

@@ -88,7 +88,7 @@ export function indexParts(parts: LinkedSpec[], kind: NestKind) {
 /** The values a row must show for its part (only the fields the Part List owns). */
 function expected(row: Row, part: LinkedSpec, fromPartList: boolean, kind: NestKind): Row {
   const out: Row = {};
-  out.name = fromPartList ? partListLabel(part) : part.description;
+  out.name = part.description; // same text in the Part List and in the nest
   out.material = nestMaterialOf(part.material);
   if (kind === "2D") {
     if (isNum(part.thicknessMm) && part.thicknessMm > 0) out.th = part.thicknessMm;
@@ -162,7 +162,8 @@ export function extractEdits(data: unknown, kind: NestKind, parts: LinkedSpec[],
       if (f === "name" && typeof v === "string" && v.trim()) {
         const prefix = `${part.drawingNumber} #${part.itemNo} `;
         const plain = fromPartList && v.startsWith(prefix) ? v.slice(prefix.length) : v;
-        if (plain.trim()) patch.description = plain.trim();
+        // a row still carrying the old "<drawing> #<item>" name is not an edit
+        if (plain.trim() && plain.trim() !== part.description.trim()) patch.description = plain.trim();
       } else if (f === "material") patch.material = typeof v === "string" && v.trim() ? v.trim() : PLACEHOLDER_MATERIAL;
       else if (f === "th" && isNum(v) && v > 0) patch.thicknessMm = v;
       else if (f === "profile" && typeof v === "string" && v.trim() && knownWeight(v.trim()) !== null) patch.profile = v.trim(); // an unknown weight per metre would corrupt the weight: the Part List keeps its profile

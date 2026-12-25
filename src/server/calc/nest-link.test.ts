@@ -75,7 +75,7 @@ describe("overlayRows 1D", () => {
   it("restores the Part List specs and drops the stale cutting result", () => {
     const d = { pieces: [{ id: 1, partId: "b1", name: "x", profile: "IPE100", material: "", length: 100, qty: 1 }], result: { bars: [] }, resS: {} };
     const r = overlayRows(d, "1D", [bar()]);
-    expect((r.data as { pieces: Record<string, unknown>[]; result: unknown }).pieces[0]).toMatchObject({ name: "EJ5 #3 EJ5-part 7", profile: "L75x50x6", material: "P265 GH", length: 14752, qty: 6 });
+    expect((r.data as { pieces: Record<string, unknown>[]; result: unknown }).pieces[0]).toMatchObject({ name: "EJ5-part 7", profile: "L75x50x6", material: "P265 GH", length: 14752, qty: 6 });
     expect((r.data as { result: unknown }).result).toBeNull();
   });
   it("a rename alone keeps the cutting result", () => {
