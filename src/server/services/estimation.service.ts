@@ -8,7 +8,7 @@ import type { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import { logActivity } from "./activity-log.service";
 import { getMaterialRequirements } from "./material-requirements.service";
-import { ensureNestInSync } from "./nest-sync-guard";
+import { findLegacyParts } from "./part-store";
 import { can } from "@/server/rbac/permissions";
 import {
   calcEstimate, fromCents, toCents,
@@ -83,7 +83,7 @@ async function syncMaterials(estimateId: string, projectId: string, scrap: Scrap
   const rows = req.rows.filter((r) => r.weightKg != null && r.weightKg > 0);
 
   const [parts, items, existing] = await Promise.all([
-    prisma.takeoffPart.findMany({ where: { drawing: { projectId }, partType: { not: "ACCESSORY" } }, select: { scopeId: true, partType: true, material: true, thicknessMm: true, description: true, weightKg: true } }),
+    findLegacyParts({ drawing: { projectId }, partType: { not: "ACCESSORY" } }),
     prisma.estimateItem.findMany({ where: { estimateId, scopeItemId: { not: null } }, select: { id: true, scopeItemId: true } }),
     prisma.estimateMaterial.findMany({ where: { estimateId } }),
   ]);
@@ -179,7 +179,7 @@ async function syncItems(estimateId: string, projectId: string) {
 const defaultOps = () => DEFAULT_OPERATIONS.map((o, n) => ({ name: o.name, costType: o.costType, unit: o.unit, percentBase: o.percentBase ?? null, rate: 0, selected: false, source: "DEFAULT", sortOrder: n }));
 
 async function scopeMetrics(projectId: string) {
-  const parts = await prisma.takeoffPart.findMany({ where: { drawing: { projectId }, scopeId: { not: null }, partType: { not: "ACCESSORY" } }, select: { scopeId: true, weightKg: true, qty: true } });
+  const parts = await findLegacyParts({ drawing: { projectId }, scopeId: { not: null }, partType: { not: "ACCESSORY" } });
   const m = new Map<string, { weightKg: number; pieces: number }>();
   for (const p of parts) { const c = m.get(p.scopeId!) ?? { weightKg: 0, pieces: 0 }; c.weightKg += p.weightKg; c.pieces += p.qty; m.set(p.scopeId!, c); }
   return m;
@@ -239,7 +239,6 @@ function toInputs(e: Full, metrics: Map<string, { weightKg: number; pieces: numb
 }
 
 export async function getEstimateView(projectId: string, userId: string): Promise<EstimateDoc> {
-  await ensureNestInSync(projectId);
   const estimateId = await ensureEstimate(projectId, userId);
   await syncAll(projectId, estimateId, userId);
   return loadDoc(projectId);
@@ -504,7 +503,6 @@ function must(t: ReturnType<typeof transition>): Extract<ReturnType<typeof trans
 
 /** DRAFT/CALCULATED → CALCULATED. Writes an immutable snapshot (inputs + result, verified by recomputing). */
 export async function calculateSheet(projectId: string, userId: string): Promise<EstimateDoc> {
-  await ensureNestInSync(projectId);
   const estimateId = await ensureEstimate(projectId, userId);
   const first = await prisma.projectEstimate.findUnique({ where: { id: estimateId }, select: { status: true } });
   must(transition((first?.status ?? "DRAFT") as SheetStatus, "CALCULATE")); // a locked sheet is refused before anything is synchronised

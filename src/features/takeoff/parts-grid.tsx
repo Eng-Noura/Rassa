@@ -434,7 +434,7 @@ export function PartsGrid({
                     <DropdownMenuItem onSelect={downloadCsvTemplate}><Download className="h-3.5 w-3.5" /> Download Part List template (CSV)</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-                <Button onClick={() => mainId && openAdd(mainId)} disabled={!mainId}><Plus className="h-4 w-4" /> Add Part</Button>
+                <Button variant={nestableHere.length ? "outline" : "default"} onClick={() => mainId && openAdd(mainId)} disabled={!mainId}><Plus className="h-4 w-4" /> Add Part</Button>
               </>
             ) : undefined}
           />
@@ -469,7 +469,7 @@ export function PartsGrid({
                 </>
               )}
               {tab !== "ACC" && (
-                <Button size="sm" variant="ghost" disabled={!nestableHere.length} onClick={() => sendToNesting(nestableHere)} title="Send every nestable part of this table — plates (with a valid DXF) to 2D, everything else to 1D">
+                <Button size="sm" variant="default" disabled={!nestableHere.length} onClick={() => sendToNesting(nestableHere)} title="Send every nestable part of this table — plates (with a valid DXF) to 2D, everything else to 1D">
                   <Layers className="h-3.5 w-3.5" /> Send all to Nesting ({nestableHere.length})
                 </Button>
               )}

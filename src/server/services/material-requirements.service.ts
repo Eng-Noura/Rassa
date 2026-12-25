@@ -1,14 +1,9 @@
-import { prisma } from "@/server/db/client";
-import { ensureNestInSync } from "./nest-sync-guard";
+import { findLegacyParts } from "./part-store";
 import { classify, findGrade, r1, type ReqRow, type ReqType } from "@/features/material-usage/requirements";
 
 /** The steel the Part List needs, in kg per material / thickness / section. Used by Pricing. */
 export async function getMaterialRequirements(projectId: string): Promise<{ rows: Pick<ReqRow, "id" | "type" | "grade" | "spec" | "thicknessMm" | "required" | "weightKg">[] }> {
-  await ensureNestInSync(projectId);
-  const parts = await prisma.takeoffPart.findMany({
-    where: { drawing: { projectId }, partType: { not: "ACCESSORY" } },
-    select: { partType: true, description: true, material: true, thicknessMm: true, qty: true, weightKg: true },
-  });
+  const parts = await findLegacyParts({ drawing: { projectId }, partType: { not: "ACCESSORY" } });
   const groups = new Map<string, { type: ReqType; spec: string; grade: string; th: number | null; kg: number }>();
   for (const p of parts) {
     const grade = p.material?.trim() || findGrade(p.description) || "—";

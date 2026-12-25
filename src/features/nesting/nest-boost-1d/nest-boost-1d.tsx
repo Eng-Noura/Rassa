@@ -1109,7 +1109,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
                       />
                     </th>
                     <th className="p-1">#</th>
-                    <th className="p-1">Part Name</th>
+                    <th className="p-1">Description</th>
                     <th className="p-1">Type</th>
                     <th className="p-1">Profile</th>
                     <th className="p-1">Material</th>

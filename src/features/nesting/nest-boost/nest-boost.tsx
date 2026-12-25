@@ -1498,7 +1498,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button><Download /> Export <ChevronDown /></Button>
+                <Button variant={canExport ? "default" : "outline"}><Download /> Export <ChevronDown /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-60">
                 <DropdownMenuItem disabled={!canExport} onSelect={() => exportDxf()}>
@@ -1994,8 +1994,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
             </div>
           </div>
 
-          {checkedVis.length > 0 && (
-            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 p-2 text-xs">
+          {active && checkedVis.length > 0 && (
+            // pinned to the bottom of the window: the actions stay in reach however far the list is scrolled
+            <div role="toolbar" aria-label="Actions for the selected parts" className="fixed bottom-4 left-1/2 z-40 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs shadow-xl">
               <span className="font-semibold">{checkedVis.length} selected</span>
               <Button variant="outline" size="sm" className="h-8" onClick={() => duplicateParts(checkedVis)}>
                 <Copy /> Duplicate
@@ -2009,7 +2010,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               <Button variant="outline" size="sm" className="h-8 text-destructive" onClick={() => setPendingRemove(checkedVis)}>
                 <Trash2 /> Delete selected
               </Button>
-              <Button variant="ghost" size="sm" className="ml-auto h-8" onClick={() => setChecked(new Set())}>
+              <Button variant="ghost" size="sm" className="h-8" onClick={() => setChecked(new Set())}>
                 Clear selection
               </Button>
             </div>
@@ -2017,7 +2018,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
           {groups.length > 0 && (
             <div className="mb-3 grid grid-cols-2 gap-2 rounded-lg border border-border bg-secondary/30 p-2 md:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] xl:items-end">
-              <Field label="Part Name">
+              <Field label="Description">
                 <select className={selectCls} value={eFile} onChange={(e) => setFFile(e.target.value)}>
                   <option value="">All parts ({groups.length})</option>
                   {fileOpts.map((n) => (
@@ -2108,7 +2109,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       </th>
                       <th className="p-1">#</th>
                       <th className="p-1" />
-                      <th className="p-1">Part Name</th>
+                      <th className="p-1">Description</th>
                       <th className="p-1" title="Type a new length / width: the part is scaled to it (Enter to apply)">Size (mm)</th>
                       <th className="hidden p-1 2xl:table-cell">Area</th>
                       <th className="hidden p-1 2xl:table-cell">Holes</th>

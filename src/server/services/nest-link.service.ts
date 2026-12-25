@@ -5,7 +5,7 @@
 //
 // Nothing here writes to the Part List: a change or removal made inside a nest stays in the nest.
 
-import { clearNest, dropStaleRows, overlayRows, takeRemovedIds, type LinkedSpec } from "@/server/calc/nest-link";
+import { clearNest, dropLabelPrefix, dropStaleRows, overlayRows, takeRemovedIds, type LinkedSpec } from "@/server/calc/nest-link";
 import type { NestKind } from "@/server/calc/nest-sync";
 import { mutateWorkspace } from "./nesting-workspace.service";
 import { findLegacyParts } from "./part-store";
@@ -28,9 +28,10 @@ async function loadSpecs(projectId: string): Promise<LinkedSpec[]> {
 
 /** The snapshot without anything the Part List no longer says; `dropped` tells an open tab to read the nest again. */
 export async function onlyCurrent(projectId: string, kind: NestKind, data: unknown): Promise<{ data: unknown; dropped: boolean }> {
-  const revs = new Map((await findLegacyParts({ drawing: { projectId } })).map((p) => [p.id, partRev(p)]));
+  const [parts, specs] = await Promise.all([findLegacyParts({ drawing: { projectId } }), loadSpecs(projectId)]);
+  const revs = new Map(parts.map((p) => [p.id, partRev(p)]));
   const clean = dropStaleRows(data, kind, revs);
-  return clean === null ? { data, dropped: false } : { data: clean, dropped: true };
+  return { data: dropLabelPrefix(clean ?? data, specs), dropped: clean !== null };
 }
 
 /** Writes the Part List's values into the saved nests. A failure never fails the edit that triggered it. */

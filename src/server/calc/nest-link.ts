@@ -255,6 +255,28 @@ export function dropStaleRows(data: unknown, kind: NestKind, revs: Map<string, s
   return out;
 }
 
+/**
+ * Nests saved before rows were named by the description alone still hold "<drawing> #<item> <description>".
+ * Returns the same nest with those names (saved nests and segment pieces too) replaced; nothing else is touched.
+ */
+export function dropLabelPrefix(data: unknown, parts: Pick<LinkedSpec, "drawingNumber" | "itemNo" | "description">[]): unknown {
+  const labels = parts.map((p) => [partListLabel(p), p.description] as const);
+  const rename = (row: Row): Row => {
+    const name = row?.name;
+    if (typeof name !== "string") return row;
+    const hit = labels.find(([label]) => name === label || name.startsWith(`${label} `));
+    return hit ? { ...row, name: hit[1] + name.slice(hit[0].length) } : row;
+  };
+  const walk = (v: unknown): unknown => {
+    if (!v || typeof v !== "object") return v;
+    const out = { ...(v as Record<string, unknown>) };
+    for (const key of ["groups", "extra", "pieces"]) if (Array.isArray(out[key])) out[key] = (out[key] as Row[]).map(rename);
+    if (Array.isArray(out.savedNests)) out.savedNests = out.savedNests.map(walk);
+    return out;
+  };
+  return walk(data);
+}
+
 /** The Part List parts that the given nest rows were sent from (1D `partId`), read from the snapshot as it was BEFORE they were removed. */
 export function partIdsOfRows(data: unknown, kind: NestKind, ids: number[]): string[] {
   const rows = (data as Record<string, unknown> | null)?.[keyOf(kind)];

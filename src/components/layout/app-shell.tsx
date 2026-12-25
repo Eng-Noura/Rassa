@@ -1,11 +1,11 @@
 "use client";
 import * as React from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Sidebar } from "./sidebar";
 import { MobileNav } from "./mobile-nav";
 import { Topbar } from "./topbar";
 import { ActiveProjectProvider } from "./active-project";
-import { NAV_ITEMS } from "@/lib/nav-config";
+import { NAV_ITEMS, activeNavHref } from "@/lib/nav-config";
 import type { Role } from "@prisma/client";
 
 const SUBTITLES: Record<string, string> = {
@@ -48,8 +48,9 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleSidebar]);
   const pathname = usePathname();
-  const activeItem = NAV_ITEMS.find((i) => pathname.startsWith(i.href));
-  const title = activeItem?.label ?? "SteelFlow";
+  const current = activeNavHref(pathname, useSearchParams().get("view"));
+  const activeItem = NAV_ITEMS.find((i) => i.href === current);
+  const title = pathname.startsWith("/takeoff/pricing") ? "Pricing" : activeItem?.label ?? "SteelFlow";
   const subtitle = activeItem ? SUBTITLES[activeItem.href] : undefined;
 
   return (
