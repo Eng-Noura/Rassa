@@ -1,3 +1,4 @@
+import { findLegacyParts } from "./part-store";
 // Part List grouping, three ways: by ASSEMBLY (part-group.service.ts), by SCOPE and by WORK ORDER (this file).
 // A part belongs to at most one of each, so every part can answer "which assembly, which scope, which work order?".
 //   - Scope  = the project's Scope list (ScopeItem — the same list shown on the project page).
@@ -32,7 +33,7 @@ export async function getGroupings(projectId: string): Promise<GroupingsData> {
     prisma.partGroup.findMany({ where: { projectId }, orderBy: [{ sortOrder: "asc" }, { code: "asc" }], select: { id: true, code: true, name: true, qty: true, parentId: true } }),
     prisma.scopeItem.findMany({ where: { projectId }, orderBy: { createdAt: "asc" }, select: { id: true, description: true } }),
     prisma.workOrderGroup.findMany({ where: { projectId }, orderBy: [{ sortOrder: "asc" }, { code: "asc" }] }),
-    prisma.takeoffPart.findMany({ where: { drawing: { projectId }, OR: [{ scopeId: { not: null } }, { workOrderGroupId: { not: null } }] }, select: { scopeId: true, workOrderGroupId: true, weightKg: true } }),
+    findLegacyParts({ drawing: { projectId }, OR: [{ scopeId: { not: null } }, { workOrderGroupId: { not: null } }] }),
   ]);
   const sc = new Map<string, { n: number; kg: number }>();
   const wo = new Map<string, { n: number; kg: number }>();
