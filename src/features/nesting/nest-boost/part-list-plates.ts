@@ -3,6 +3,27 @@ import { nestKindOf, nestShapeOf, plainRectangleMm, plateBoxMm } from "@/feature
 import { addFileParts, addManualPart, parseDXF, type Counters, type Group, type Pt } from "./engine";
 import { UNIT_SCALE } from "./nest-helpers";
 import { partRev } from "../part-rev";
+import { derived } from "@/lib/geometry/exact-geometry";
+import { SketchSchema } from "@/lib/sketch/model";
+import { sketchProfile } from "@/lib/sketch/profile";
+
+/** Outline and holes (mm) from the saved sketch of a part; null when it has none or its size no longer matches. */
+async function drawnLoops(partId: string, box: { l: number; w: number }): Promise<Pt[][] | null> {
+  try {
+    const res = await fetch(`/api/takeoff/parts/${partId}/sketch`);
+    if (!res.ok) return null;
+    const sketch = SketchSchema.safeParse(((await res.json()) as { sketch: unknown }).sketch);
+    const profile = sketch.success ? sketchProfile(sketch.data) : null;
+    if (!profile?.ok) return null;
+    const shape = derived(profile.region);
+    const sizes = [shape.extentXMm, shape.extentYMm].sort((a, b) => b - a);
+    const stored = [box.l, box.w].sort((a, b) => b - a);
+    if (sizes.some((v, i) => Math.abs(v - stored[i]) > 0.5)) return null;
+    return [shape.outline, ...shape.holes].map((loop) => loop.map((p): Pt => [p.x, p.y]));
+  } catch {
+    return null;
+  }
+}
 
 /** Turns the plates of the Part List into nest rows. `seen` and `cnt` are updated as plates are added. */
 export async function collectPartListPlates(
@@ -50,9 +71,14 @@ export async function collectPartListPlates(
         if (!part.dxf) { skipped.push(`${label}: no DXF`); continue; }
         if (!part.dxf.valid) { skipped.push(`${label}: DXF invalid`); continue; }
       }
+      // a drawn plate keeps its sketch even when no DXF was attached: nest the drawn shape, not the box around it
+      const drawn = rect && boxOnly ? await drawnLoops(part.id, rect) : null;
       let loops: Pt[][];
       let scale: number;
-      if (rect) {
+      if (drawn) {
+        loops = drawn;
+        scale = 1;
+      } else if (rect) {
         loops = [[[0, 0], [rect.l, 0], [rect.l, rect.w], [0, rect.w]]];
         scale = 1;
       } else {
@@ -71,7 +97,7 @@ export async function collectPartListPlates(
       seen.add(part.id);
       ok++;
       const matLbl = part.material ? `${part.material}, ` : "";
-      text += `${label}: ${part.qty} pcs, ${matLbl}${part.thicknessMm ?? "?"} mm → ${boxOnly ? "outer rectangle only (cutting needs a DXF)" : `${added.count} contour(s)`}\n`;
+      text += `${label}: ${part.qty} pcs, ${matLbl}${part.thicknessMm ?? "?"} mm → ${boxOnly && !drawn ? "outer rectangle only (cutting needs a DXF)" : `${added.count} contour(s)`}\n`;
     }
   }
 
