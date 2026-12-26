@@ -6,6 +6,8 @@ import { describeChanges } from "@/server/calc/part-changes";
 import { resolvePartQty } from "./part-group.service";
 import { resetNests } from "./nest-link.service";
 import { sameSize } from "@/server/calc/part-geometry";
+import { shapeAfterEdit } from "@/server/calc/plate-shape";
+import { Prisma } from "@prisma/client";
 import { trackPartChange, undoLabel } from "./part-undo.service";
 import { trashPart } from "./part-trash.service";
 import { PART_INCLUDE, partData, toLegacyPart } from "./part-store";
@@ -98,28 +100,45 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
   const groupId = input.groupId === undefined ? existing.groupId : input.groupId;
   const qtyPerAssembly = input.qtyPerAssembly ?? existing.qtyPerAssembly;
   const qty = groupId ? await resolvePartQty(projectId, groupId, qtyPerAssembly, input.qty) : input.qty;
+  // a shaped plate keeps its outline unless its size, area or shape is changed
+  let next = input;
+  if (input.partType === "PLATE" && existing.partType === "PLATE" && input.geometry.nestAs !== "1D") {
+    const nestShape = shapeAfterEdit(input, { geometry: existing.geometry as never, areaFormula: existing.areaFormula });
+    const areaFormula = nestShape ? input.areaFormula?.trim() || existing.areaFormula : input.areaFormula;
+    next = { ...input, areaFormula, geometry: { ...input.geometry, nestShape: nestShape as never } };
+  }
   const { props, ...columns } = await partData({
-    ...input, qty,
+    ...next, qty,
     posNo: input.posNo === undefined ? existing.posNo : input.posNo,
     remark: input.remark === undefined ? existing.remark : input.remark,
   });
 
   // the old props go first: the part type may have changed
   const where = { partId: id };
-  // A DXF outline belongs to one size: when the size or type changes it is taken off the part (Ctrl+Z brings it back)
+  // A DXF outline belongs to one size: when the size or type changes it is taken off the part (Ctrl+Z brings it back).
+  // A typed shape's outline is written again from the new values.
   const outline = row.geometry;
+  const dxf = outline?.source === "DXF" ? outline : null;
   const plate = (props.plate as { create?: { lengthMm: number; widthMm: number } } | undefined)?.create;
-  const dxfRemoved = !!outline && (columns.partType !== row.partType || (!!plate && !sameSize(Number(outline.extentXMm), Number(outline.extentYMm), Number(plate.lengthMm), Number(plate.widthMm))));
+  const dxfRemoved = !!dxf && (columns.partType !== row.partType || (!!plate && !sameSize(Number(dxf.extentXMm), Number(dxf.extentYMm), Number(plate.lengthMm), Number(plate.widthMm))));
+  const keptDxf = dxf && !dxfRemoved ? dxf : null;
+  const shapeParams = (props.geometry as { create?: { shapeParams?: object } } | undefined)?.create?.shapeParams;
+  if (keptDxf) {
+    delete props.geometry;
+    // the plate size must stay exactly the DXF's
+    if (plate && row.plate && shapeParams) Object.assign(plate, { lengthMm: Number(row.plate.lengthMm), widthMm: Number(row.plate.widthMm) });
+  }
   const { result: part } = await trackPartChange({ userId, projectId, label: undoLabel("Edit", [existing.description]), beforeIds: [id] }, async () => {
     const results = await prisma.$transaction([
-      prisma.partGeometry.deleteMany({ where: dxfRemoved ? where : { partId: { in: [] } } }),
+      prisma.partGeometry.deleteMany({ where: outline && !keptDxf ? where : { partId: { in: [] } } }),
+      prisma.partGeometry.updateMany({ where: keptDxf ? where : { partId: { in: [] } }, data: { shapeParams: shapeParams ?? Prisma.DbNull } }),
       prisma.plateProps.deleteMany({ where }),
       prisma.coneProps.deleteMany({ where }),
       prisma.linearPartProps.deleteMany({ where }),
       prisma.accessoryProps.deleteMany({ where }),
       prisma.takeoffPart.update({ where: { id }, data: { ...columns, ...props, groupId, qtyPerAssembly, updatedById: userId }, include: PART_INCLUDE }),
     ]);
-    return toLegacyPart(results[5] as Parameters<typeof toLegacyPart>[0]);
+    return toLegacyPart(results[6] as Parameters<typeof toLegacyPart>[0]);
   });
   const changes = describeChanges(existing, part);
   if (dxfRemoved) changes.push("DXF removed (the size changed)");

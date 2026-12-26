@@ -253,7 +253,7 @@ describe("radial cut: one ray on its own", () => {
   });
 
   it("back to pattern; changing the number of divisions starts again; turning the pattern turns the hand-set rays too", () => {
-    let s = okState(setRayAngle(mk(), 2, 70));
+    const s = okState(setRayAngle(mk(), 2, 70));
     expect(rayAngles(okState(resetRay(s, 2)))).toEqual(rayAngles(mk()));
     expect(okState(resetRay(s, 2)).radial!.custom).toBeUndefined();
     const more = okState(setRadial(s, { count: 8 }));

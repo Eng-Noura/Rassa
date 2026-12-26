@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- in-memory test doubles */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type R = Record<string, any>;

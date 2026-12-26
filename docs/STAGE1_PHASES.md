@@ -5,8 +5,8 @@
 | 1 | Nest sync is one way (Part List -> nest) | 19 | 9 | Done |
 | 2 | 1D import: remove old columns, no implicit part creation | 6 | 3 | Done |
 | 3 | Nesting history removed (owner decision) | 16 | 0 | Done |
-| 4 | Seed scripts, nest DXF round-trip test, lint | 8 | 1 | Waiting |
-| 5 | Shaped-plate saving (question 9), check on a disposable PostgreSQL and in a browser | 0 | 0 | Waiting |
+| 4 | Seed scripts, nest DXF round-trip test, lint | 8 | 1 | Done; 26 lint errors left |
+| 5 | Shaped-plate saving (question 9), check on a disposable PostgreSQL and in a browser | 0 | 0 | In progress: saving done, database and browser checks not run |
 
 ## Phase 1 result
 
@@ -76,6 +76,25 @@ them with your own copy if you have one. Re-applied on top: no `nestPartId` in t
 
 Not run: real database, browser, `next build`, the 92 skipped tests.
 
+## Phase 4 result
+
+- Nest DXF import: parts of a nest are now ordered largest first, equal shapes by position. Before, rounding noise in the
+  area decided which copy became the 0° one. The test is unchanged and passes.
+- `reset-nest-data.ts`: rewritten for the new schema (deletes saved nests; `--parts` also deletes drawings).
+- Removed `backfill-shape-kind.ts`: the columns it filled do not exist.
+- Lint: fixed `any` / `prefer-const`; `restore-src.cjs` is ignored.
+- Removed `seed-takeoff.ts` (owner decision): its data does not fit the new schema. `takeoff-data.json` is kept.
+- Open: 25 `react-hooks/set-state-in-effect` and 1 `react-hooks/immutability`. Fixing them changes screen behaviour and
+  needs a browser check.
+
+| Check | Before | After |
+| --- | --- | --- |
+| TypeScript errors | 8 | 0 |
+| Tests passed / failed / skipped | 1164 / 1 / 92 | 1165 / 0 / 92 |
+| ESLint errors / warnings | 37 / 31 | 26 / 31 |
+
+Not run: the seed scripts, real database, browser, `next build`, the 92 skipped tests.
+
 ## Left for later phases
 
 - Unused now, not removed: `reconcileNestParts` and `applyQuantityChanges` in `server/calc/nest-sync.ts`.
@@ -83,3 +102,21 @@ Not run: real database, browser, `next build`, the 92 skipped tests.
   code that reads them.
 - Two requests importing the same piece at the same moment can still create two parts (as before).
 - The import draft takes HEB200 as 61.3 kg/m (`calc/steel-sections.ts`) while the section table data says 61.294.
+
+## Phase 5 (in progress)
+
+Shaped plates (circle, triangle, trapezoid, arc) are saved without a migration: the typed shape is kept in
+`PartGeometry.shapeParams`, with its outline (`source = SHAPE`). New: `calc/plate-shape.ts` and its test.
+Changed: `part-input-map.ts`, `part-store.ts`, `takeoff.service.ts`, `dxf.service.ts`, `part-input-map.test.ts`.
+Removed again: `seed-takeoff.ts`.
+
+Checked without a database: calculation, validators and read-back for the four shapes (stubbed Prisma, zod v4 API
+from zod 3.25). Not run here (no network): TypeScript, vitest, ESLint, PostgreSQL, browser, `next build`.
+
+Known limit: the edit dialog opens a shaped plate as "Custom". To change its size, pick the shape again.
+
+# Stage 2 (shared foundation)
+
+Part 2 (geometry) done: `lib/geometry/exact-geometry.ts` (+ test), `server/calc/source-signature.ts`. Not wired into any
+screen or service yet. Run here with a small vitest stand-in and zod 3.25's v4 API; `npm test` and the full `tsc` not run.
+

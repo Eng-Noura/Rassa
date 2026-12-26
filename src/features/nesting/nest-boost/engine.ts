@@ -1226,7 +1226,10 @@ export function splitNestLoops(loops: Pt[][], sc: number): { sheets: NestSheetIm
     .map((s) => {
       const inner = rest.filter((l) => !used.has(l) && boxWithin(boxOf(l), s.b, 0.1));
       inner.forEach((l) => used.add(l));
-      const parts = extractParts(inner, 1, containsLoop).map((p) => ({ ...p, box: [p.box[0] - s.b[0], p.box[1] - s.b[1], p.box[2] - s.b[0], p.box[3] - s.b[1]] as [number, number, number, number] }));
+      const parts = extractParts(inner, 1, containsLoop).map((p) => ({ ...p, box: [p.box[0] - s.b[0], p.box[1] - s.b[1], p.box[2] - s.b[0], p.box[3] - s.b[1]] as [number, number, number, number] }))
+        // largest first; equal shapes by position. Their areas differ only by rounding noise, which must not decide
+        // which copy becomes the 0° one
+        .sort((a, b) => Math.round(b.area) - Math.round(a.area) || Math.round(a.box[0]) - Math.round(b.box[0]) || Math.round(a.box[1]) - Math.round(b.box[1]));
       const mm = (v: number) => Math.round(v * 1e6) / 1e6; // drop floating-point noise (800.0000000000001)
       return { W: mm(s.b[2] - s.b[0]), H: mm(s.b[3] - s.b[1]), parts };
     });

@@ -1,10 +1,8 @@
-// Starts the Part List <-> 2D / 1D nest link from a clean slate, so it can be rebuilt from one source.
+// Starts the 2D / 1D nests of a project from a clean slate.
 //
-// For the chosen project(s) it deletes
-//   - the saved 2D and 1D nests (NestingWorkspace) and who-is-looking markers (NestingPresence),
-//   - every Part List part that was created FROM a nest (nestKind is set),
-// and clears the nest link fields on the parts that stay. With --parts it also deletes every drawing (and so every part) of the
-// project. Nesting history, projects, customers and users are NOT touched.
+// For the chosen project(s) it deletes the saved 2D and 1D nests (NestingWorkspace, with everything in them) and the
+// who-is-looking markers (NestingPresence). The Part List stays. With --parts it also deletes every drawing (and so every
+// part) of the project. Projects, customers and users are NOT touched.
 //
 // Safe by default: without --yes it only COUNTS what would be deleted.
 //
@@ -13,7 +11,6 @@
 //   npx tsx prisma/seed/reset-nest-data.ts --all --yes                               # every project
 //   npx tsx prisma/seed/reset-nest-data.ts --project=<number> --parts --yes          # also wipe the whole Part List of it
 //
-// After it, open the project: parts you add in the Part List or in a nest show up in all three places.
 
 import { PrismaClient } from "@prisma/client";
 
@@ -38,28 +35,20 @@ async function main() {
   if (!projects.length) { console.error(`Project "${target}" not found - nothing changed.`); process.exitCode = 1; return; }
 
   for (const p of projects) {
-    const where = { drawing: { projectId: p.id } };
-    const [workspaces, fromNest, linked, drawings] = await Promise.all([
+    const [workspaces, parts, drawings] = await Promise.all([
       prisma.nestingWorkspace.count({ where: { projectId: p.id } }),
-      prisma.takeoffPart.count({ where: { ...where, nestKind: { not: null } } }),
-      prisma.takeoffPart.count({ where }),
+      prisma.takeoffPart.count({ where: { drawing: { projectId: p.id } } }),
       prisma.takeoffDrawing.count({ where: { projectId: p.id } }),
     ]);
-    console.log(`${p.number} — ${p.name}: ${workspaces} saved nest(s), ${fromNest} part(s) made from a nest, ${linked} part(s) in ${drawings} drawing(s)${wholeList ? " (ALL of them will go)" : ""}`);
+    console.log(`${p.number} — ${p.name}: ${workspaces} saved nest(s), ${parts} part(s) in ${drawings} drawing(s)${wholeList ? " (the parts and drawings will go too)" : ""}`);
     if (!really) continue;
 
-    // parts used by a nesting job / run are protected by the database: they are reported, not forced
-    try {
-      if (wholeList) await prisma.takeoffDrawing.deleteMany({ where: { projectId: p.id } });
-      else {
-        await prisma.takeoffPart.deleteMany({ where: { ...where, nestKind: { not: null } } });
-        await prisma.takeoffPart.updateMany({ where, data: { nestKind: null, nestPartId: null, nestSyncedQty: null, nestSyncedAt: null } });
-      }
-    } catch (e) {
-      console.error(`  could not delete some parts (they are used by a nesting job / run): ${e instanceof Error ? e.message.split("\n").pop() : e}`);
-    }
-    await prisma.nestingWorkspace.deleteMany({ where: { projectId: p.id } });
-    await prisma.nestingPresence.deleteMany({ where: { projectId: p.id } });
+    // the nests go first: the database does not let a part be deleted while a nest still refers to it
+    await prisma.$transaction([
+      prisma.nestingWorkspace.deleteMany({ where: { projectId: p.id } }),
+      prisma.nestingPresence.deleteMany({ where: { projectId: p.id } }),
+      ...(wholeList ? [prisma.takeoffDrawing.deleteMany({ where: { projectId: p.id } })] : []),
+    ]);
     console.log("  done");
   }
   if (!really) console.log("\nPreview only — nothing was deleted. Run again with --yes to do it.");

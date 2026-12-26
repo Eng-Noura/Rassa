@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // generated backup of src/, not part of the app
+    "restore-src.cjs",
   ]),
 ]);
 

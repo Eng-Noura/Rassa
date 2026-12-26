@@ -20,11 +20,15 @@ export function toLegacyPart(row: PartRow) {
   let partType: PartType = "ACCESSORY";
   let geometry: Record<string, unknown> = { unit: "pcs", unitWeightKg: accessory?.unitWeightKg == null ? null : Number(accessory.unitWeightKg) };
   let thicknessMm: number | null = null;
+  // a circle / triangle / trapezoid / arc: the shape and the area formula it was saved with
+  const shaped = plate ? (outlineRow?.shapeParams as { nestShape?: unknown; areaFormula?: string } | null | undefined) : null;
   if (plate) {
     partType = "PLATE";
     thicknessMm = num(plate.thicknessMm);
     const cut = num(plate.cutoutAreaM2);
-    geometry = { width: m(plate.widthMm), length: m(plate.lengthMm), cutoffFormula: cut > 0 ? String(cut) : null };
+    geometry = shaped?.nestShape
+      ? { width: m(plate.widthMm), length: m(plate.lengthMm), cutoffFormula: null, nestShape: shaped.nestShape }
+      : { width: m(plate.widthMm), length: m(plate.lengthMm), cutoffFormula: cut > 0 ? String(cut) : null };
   } else if (cone) {
     partType = "CONE";
     thicknessMm = num(cone.thicknessMm);
@@ -46,7 +50,7 @@ export function toLegacyPart(row: PartRow) {
   }
   const qty = num(quantity);
   const buyWeightKg = rest.buyWeightKg == null ? null : Number(rest.buyWeightKg);
-  const areaFormula = partType === "HOT_ROLLED" || partType === "ACCESSORY" ? null : buildDefaultAreaFormula(partType, geometry);
+  const areaFormula = partType === "HOT_ROLLED" || partType === "ACCESSORY" ? null : (shaped?.areaFormula || buildDefaultAreaFormula(partType, geometry));
   const { formulaError: _e, unitArea: _u, ...computed } = computeTakeoffPart({ partType, geometry, qty, thicknessMm, paintSides: rest.paintSides, areaFormula, buyWeightKg });
   return {
     ...rest, partType, geometry, thicknessMm, areaFormula, qty, posNo: partNumber, material: materialGrade?.grade ?? null,
@@ -71,7 +75,7 @@ async function gradeId(name: string | null) {
 export async function partData(input: TakeoffPartInputData) {
   const mapped = mapPartInput(input);
   const { drawingId: _d, qtyPerAssembly: _q, ...common } = mapped.common;
-  let props: Pick<Prisma.TakeoffPartUncheckedCreateInput, "plate" | "cone" | "linear" | "accessory">;
+  let props: Pick<Prisma.TakeoffPartUncheckedCreateInput, "plate" | "cone" | "linear" | "accessory" | "geometry">;
   if ("section" in mapped) {
     const s = mapped.section as SectionInput;
     const { category, ...spec } = s;
@@ -83,7 +87,10 @@ export async function partData(input: TakeoffPartInputData) {
     });
     // the section relation also fixes sectionCategory; partType comes from the parent part
     props = { linear: { create: { sectionId: section.id, sectionCategory: category, lengthMm: (mapped.props as { lengthMm: number }).lengthMm } as never } };
-  } else if (mapped.partType === "PLATE") props = { plate: { create: mapped.props } };
+  } else if (mapped.partType === "PLATE") {
+    props = { plate: { create: mapped.props } };
+    if ("geometry" in mapped && mapped.geometry) props.geometry = { create: mapped.geometry };
+  }
   else if (mapped.partType === "CONE") props = { cone: { create: mapped.props } };
   else props = { accessory: { create: mapped.props } };
   return { ...common, partType: mapped.partType, materialGradeId: await gradeId(mapped.materialName), props };

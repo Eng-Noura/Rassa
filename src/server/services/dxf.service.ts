@@ -1,3 +1,4 @@
+import { plateShapeGeometry } from "@/server/calc/plate-shape";
 import { createHash } from "node:crypto";
 import { put } from "@vercel/blob";
 import type { Prisma } from "@prisma/client";
@@ -52,7 +53,7 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
   }
 
   const data = { source: "DXF" as const, outline: json(result.geometry.outer), holes: json(result.geometry.holes), sourceFileId: source.id, ...extents };
-  const replaced = !!part.geometry;
+  const replaced = part.geometry?.source === "DXF";
   const { result: saved } = await trackPartChange({ userId, projectId, label: undoLabel("DXF of", [part.description]), beforeIds: [part.id] }, () =>
     prisma.partGeometry.upsert({
       where: { partId: part.id },
@@ -71,11 +72,20 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
 
 export async function deleteDxf(takeoffPartId: string, userId: string) {
   const part = await findPart(takeoffPartId);
-  if (!part?.geometry) return null;
+  if (part?.geometry?.source !== "DXF") return null;
   const projectId = part.drawing.projectId;
   const fileName = part.geometry.sourceFile?.fileName ?? "";
+  // a typed shape that the DXF covered comes back, when it still fits the plate
+  const shape = (part.geometry.shapeParams as { nestShape?: unknown } | null)?.nestShape;
+  const typed = shape && part.plate ? plateShapeGeometry(shape) : null;
+  const fits = !!typed && Math.max(typed.extentXMm, typed.extentYMm) === Number(part.plate!.lengthMm) && Math.min(typed.extentXMm, typed.extentYMm) === Number(part.plate!.widthMm);
   await trackPartChange({ userId, projectId, label: undoLabel("Remove DXF of", [part.description]), beforeIds: [part.id] }, () =>
-    prisma.partGeometry.deleteMany({ where: { partId: part.id } }),
+    fits
+      ? prisma.partGeometry.updateMany({
+          where: { partId: part.id },
+          data: { source: "SHAPE", sourceFileId: null, outline: json(typed.outline), holes: json(typed.holes), extentXMm: typed.extentXMm, extentYMm: typed.extentYMm },
+        })
+      : prisma.partGeometry.deleteMany({ where: { partId: part.id } }),
   );
   await resetNests(projectId, userId);
   await logActivity({ userId, action: "DELETE", entity: "PART_DXF", entityId: part.id, detail: fileName });
