@@ -10,7 +10,7 @@ export function toSolverPrimitives(s: Sketch): SolverPrimitive[] {
   const root = coincidentRoots(s);
   const points = new Map<string, { x: number; y: number }>([[ORIGIN, { x: 0, y: 0 }], ...s.points.map((p): [string, { x: number; y: number }] => [p.id, p])]);
   const entities = new Map(s.entities.map((e) => [e.id, e]));
-  const out: SolverPrimitive[] = [...points].map(([id, p]) => ({ id, type: "point", x: p.x, y: p.y, fixed: id === ORIGIN }));
+  const out: SolverPrimitive[] = [...points].map(([id, p]) => ({ id, type: "point", x: p.x, y: p.y, fixed: id === ORIGIN || s.constraints.some((c) => c.type === "fix" && c.p === id) }));
 
   for (const e of s.entities) {
     if (e.type === "line") out.push({ id: e.id, type: "line", p1_id: e.a, p2_id: e.b });
@@ -41,6 +41,45 @@ export function toSolverPrimitives(s: Sketch): SolverPrimitive[] {
         else {
           const [circle, arc] = first.type === "circle" ? [c.first, c.second] : [c.second, c.first];
           out.push({ id: c.id, type: "equal_radius_ca", c1_id: circle, a2_id: arc });
+        }
+        break;
+      }
+      case "concentric": {
+        const a = entities.get(c.first)!, b = entities.get(c.second)!;
+        if (a.type !== "line" && b.type !== "line" && root(a.c) !== root(b.c)) out.push({ id: c.id, type: "p2p_coincident", p1_id: a.c, p2_id: b.c });
+        break;
+      }
+      case "collinear": {
+        const a = entities.get(c.first)!, b = entities.get(c.second)!;
+        if (a.type !== "line" || b.type !== "line") break;
+        // an end the two lines share is already on both
+        const free = [b.a, b.b].filter((p) => ![a.a, a.b].some((q) => root(p) === root(q)));
+        free.forEach((p, i) => out.push({ id: i ? `${c.id}~2` : c.id, type: "point_on_line_pl", p_id: p, l_id: c.first }));
+        break;
+      }
+      case "midpoint":
+        out.push({ id: c.id, type: "point_on_line_pl", p_id: c.p, l_id: c.on }, { id: `${c.id}~2`, type: "point_on_perp_bisector_pl", p_id: c.p, l_id: c.on });
+        break;
+      case "pointon": {
+        const kind = entities.get(c.on)!.type;
+        out.push(kind === "line" ? { id: c.id, type: "point_on_line_pl", p_id: c.p, l_id: c.on } : kind === "circle" ? { id: c.id, type: "point_on_circle", p_id: c.p, c_id: c.on } : { id: c.id, type: "point_on_arc", p_id: c.p, a_id: c.on });
+        break;
+      }
+      case "symmetric": out.push({ id: c.id, type: "p2p_symmetric_ppl", p1_id: c.a, p2_id: c.b, l_id: c.line }); break;
+      case "touch": {
+        const a = entities.get(c.first)!, b = entities.get(c.second)!;
+        if (b.type === "line") break;
+        if (a.type === "line") out.push(b.type === "circle" ? { id: c.id, type: "tangent_lc", l_id: a.id, c_id: b.id } : { id: c.id, type: "tangent_la", l_id: a.id, a_id: b.id });
+        else if (a.type === "circle") out.push(b.type === "circle" ? { id: c.id, type: "tangent_cc", c1_id: a.id, c2_id: b.id } : { id: c.id, type: "tangent_ca", c_id: a.id, a_id: b.id });
+        else if (b.type === "circle") out.push({ id: c.id, type: "tangent_ca", c_id: b.id, a_id: a.id });
+        else {
+          const joint = [a.a, a.b].find((p) => [b.a, b.b].some((q) => root(p) === root(q)));
+          if (!joint) out.push({ id: c.id, type: "tangent_aa", a1_id: a.id, a2_id: b.id });
+          else {
+            const at = points.get(joint)!, m = points.get(a.c)!, n = points.get(b.c)!;
+            const same = (at.x - m.x) * (at.x - n.x) + (at.y - m.y) * (at.y - n.y) > 0;
+            out.push({ id: c.id, type: "angle_via_point", crv1_id: a.id, crv2_id: b.id, p_id: joint, angle: same ? 0 : Math.PI });
+          }
         }
         break;
       }

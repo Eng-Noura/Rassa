@@ -10,7 +10,7 @@ import { dragSketch } from "@/lib/sketch/drag";
 import { addDrawnCircle, addDrawnLine, addDrawnRectangle, addDrawnRectangle3, readTyped, type Shape } from "@/lib/sketch/draw";
 import { boxSelect, chainOf, pointsOfAll } from "@/lib/sketch/select";
 import { freeStep, snapAt, type Snap } from "@/lib/sketch/snap";
-import { addArc, addArc3, addCircle3, addConstraint, chamfer, constraintFor, copy, corners3, circumcentre, edgeOf, fillet, mirror, move, position, remove, rotate, setConstruction, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
+import { addArc, addArc3, addCircle3, addConstraint, canConstrain, chamfer, copy, corners3, circumcentre, edgeOf, fillet, mirror, move, position, remove, rotate, setAsOrigin, setConstruction, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
 import { ORIGIN, coincidentRoots, emptySketch, type Sketch, type SketchConstraint, type SketchDimension } from "@/lib/sketch/model";
 import { measureText, nextPicks, type Picked } from "@/lib/sketch/measure";
 import { solveSketch } from "@/lib/sketch/solve";
@@ -51,6 +51,7 @@ const TOOLS: [Tool, string, React.ReactNode, string][] = [
 ];
 const CONSTRAINTS: [ConstraintKind, string][] = [
   ["horizontal", "Horizontal"], ["vertical", "Vertical"], ["coincident", "Coincident"], ["parallel", "Parallel"], ["perpendicular", "Perpendicular"], ["equal", "Equal"],
+  ["tangent", "Tangent"], ["concentric", "Concentric"], ["collinear", "Collinear"], ["midpoint", "Midpoint"], ["pointon", "Point on"], ["symmetric", "Symmetric"], ["fix", "Fix"],
 ];
 const SHORTCUTS: Partial<Record<string, Tool>> = { l: "line", p: "polyline", r: "rectangle", c: "circle", a: "arc", d: "dimension", t: "trim", m: "move", k: "copy", i: "measure" };
 /** A press that moves less than this (screen px) is a click, not a drag. */
@@ -63,7 +64,7 @@ type Drag = { from: Pt; screen: Pt; moved: boolean; preview: Sketch | null } & (
   | { kind: "label"; id: string }
 );
 const DRAWING: readonly Tool[] = ["line", "polyline", "rectangle", "circle", "arc"];
-const MARK: Record<SketchConstraint["type"], string> = { horizontal: "H", vertical: "V", coincident: "C", parallel: "∥", perpendicular: "⊥", equal: "=", tangent: "T" };
+const MARK: Record<SketchConstraint["type"], string> = { horizontal: "H", vertical: "V", coincident: "C", parallel: "∥", perpendicular: "⊥", equal: "=", tangent: "T", touch: "T", concentric: "◎", collinear: "≡", midpoint: "M", pointon: "•", symmetric: "S", fix: "F" };
 
 interface View { scale: number; x: number; y: number } // screen = (x + wx·scale, y − wy·scale)
 interface History { past: Sketch[]; now: Sketch; future: Sketch[] }
@@ -194,6 +195,9 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
     else setConstructionMode(!construction);
   };
   const erase = () => { if (selection.length) commit(remove(sketch, selection)); };
+
+  const originPoint = selection.length === 1 && sketch.points.some((p) => p.id === selection[0]) ? selection[0] : null;
+  const makeOrigin = () => { if (originPoint && apply(setAsOrigin(sketch, originPoint))) setSelection([ORIGIN]); };
 
   // ---------------------------------------------------------------- dimensions
   const openMenu = (clientX: number, clientY: number, id?: string) => {
@@ -629,7 +633,8 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
       return [edge.arc.c[0] + edge.arc.r * Math.cos(t), edge.arc.c[1] + edge.arc.r * Math.sin(t)];
     };
     const of = (id: string) => mid(edgeOf(sketch, sketch.entities.find((e) => e.id === id)!));
-    if (c.type === "coincident") return position(sketch, c.a);
+    if (c.type === "coincident" || c.type === "symmetric") return position(sketch, c.a);
+    if (c.type === "midpoint" || c.type === "pointon" || c.type === "fix") return position(sketch, c.p);
     if (c.type === "horizontal" || c.type === "vertical") return mid({ a: position(sketch, c.a), b: position(sketch, c.b) });
     if (c.type === "tangent") {
       const line = sketch.entities.find((e) => e.id === c.line)!, arc = sketch.entities.find((e) => e.id === c.arc)!;
@@ -675,8 +680,9 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
         <h3 className={heading}>Constraints</h3>
         <div className="flex flex-wrap gap-1 lg:grid lg:grid-cols-2" role="toolbar" aria-label="Constraints">
           {CONSTRAINTS.map(([k, label]) => (
-            <button key={k} type="button" className={btn} disabled={!constraintFor(sketch, k, selection)} onClick={() => apply(addConstraint(sketch, k, selection))}>{label}</button>
+            <button key={k} type="button" className={btn} disabled={!canConstrain(sketch, k, selection)} onClick={() => apply(addConstraint(sketch, k, selection))}>{label}</button>
           ))}
+          <button type="button" className={btn} disabled={!originPoint} onClick={makeOrigin} title="Select one point: the whole drawing moves so that it sits on the origin">Set as origin</button>
           <button type="button" className={btn} disabled={!selection.length} onClick={erase}><Trash2 className={icon} />Delete</button>
         </div>
       </div>

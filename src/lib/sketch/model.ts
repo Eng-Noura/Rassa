@@ -31,6 +31,16 @@ const constraint = z.discriminatedUnion("type", [
   z.object({ id, type: z.literal("equal"), first: id, second: id }),
   /** a line and an arc that share an end point run into each other smoothly (what Fillet adds) */
   z.object({ id, type: z.literal("tangent"), line: id, arc: id }),
+  /** tangent without a shared joint on a line: line and circle/arc, or two circles/arcs */
+  z.object({ id, type: z.literal("touch"), first: id, second: id }),
+  z.object({ id, type: z.literal("concentric"), first: id, second: id }),
+  z.object({ id, type: z.literal("collinear"), first: id, second: id }),
+  z.object({ id, type: z.literal("midpoint"), p: id, on: id }),
+  /** a point on a line, circle or arc */
+  z.object({ id, type: z.literal("pointon"), p: id, on: id }),
+  /** two points mirrored about a line */
+  z.object({ id, type: z.literal("symmetric"), a: id, b: id, line: id }),
+  z.object({ id, type: z.literal("fix"), p: id }),
 ]);
 const dimension = z.discriminatedUnion("type", [
   /** signed: b.x − a.x (horizontal) or b.y − a.y (vertical), so editing a value never mirrors the shape */
@@ -92,6 +102,33 @@ export const SketchSchema = z
         case "pointline":
           needPoints(c.id, c.p);
           needKind(c.id, c.line, "line");
+          break;
+        case "touch":
+          needKind(c.id, c.first, "line", "circle", "arc");
+          needKind(c.id, c.second, "circle", "arc");
+          break;
+        case "concentric":
+          needKind(c.id, c.first, "circle", "arc");
+          needKind(c.id, c.second, "circle", "arc");
+          break;
+        case "collinear":
+          needKind(c.id, c.first, "line");
+          needKind(c.id, c.second, "line");
+          break;
+        case "midpoint":
+          needPoints(c.id, c.p);
+          needKind(c.id, c.on, "line");
+          break;
+        case "pointon":
+          needPoints(c.id, c.p);
+          needKind(c.id, c.on, "line", "circle", "arc");
+          break;
+        case "symmetric":
+          needPoints(c.id, c.a, c.b);
+          needKind(c.id, c.line, "line");
+          break;
+        case "fix":
+          needPoints(c.id, c.p);
           break;
         case "tangent":
           needKind(c.id, c.line, "line");

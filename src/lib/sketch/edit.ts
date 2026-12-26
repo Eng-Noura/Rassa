@@ -5,7 +5,8 @@ import { measure } from "./solve";
 import { ORIGIN, coincidentRoots, type Sketch, type SketchConstraint, type SketchDimension, type SketchEntity } from "./model";
 
 export type Edit = { ok: true; sketch: Sketch; dropped?: number } | { ok: false; error: string };
-export type ConstraintKind = "horizontal" | "vertical" | "coincident" | "parallel" | "perpendicular" | "equal";
+export type ConstraintKind = "horizontal" | "vertical" | "coincident" | "parallel" | "perpendicular" | "equal"
+  | "tangent" | "concentric" | "collinear" | "midpoint" | "pointon" | "symmetric" | "fix";
 
 const TAU = Math.PI * 2;
 /** Two drawn points closer than this are meant to be one (mm). */
@@ -36,8 +37,11 @@ export function pointAt(s: Sketch, at: Pt): { sketch: Sketch; id: string } {
 }
 
 export const pointsOf = (e: SketchEntity): string[] => (e.type === "line" ? [e.a, e.b] : e.type === "circle" ? [e.c] : [e.c, e.a, e.b]);
-const refs = (c: SketchConstraint | SketchDimension): string[] =>
-  "a" in c ? [c.a, c.b] : "p" in c ? [c.p, c.line] : "first" in c ? [c.first, c.second] : "line" in c ? [c.line, c.arc] : [c.entity];
+const REFS = ["a", "b", "p", "on", "line", "arc", "first", "second", "entity"];
+const refs = (c: SketchConstraint | SketchDimension): string[] => Object.entries(c).filter(([k]) => REFS.includes(k)).map(([, v]) => v as string);
+/** The same rule pointing at other things. */
+const mapRefs = <T extends SketchConstraint | SketchDimension>(c: T, map: (ref: string) => string): T =>
+  Object.fromEntries(Object.entries(c).map(([k, v]) => [k, REFS.includes(k) ? map(v as string) : v])) as T;
 
 /** Removes points nothing uses and rules that point at things that are gone. */
 export function prune(s: Sketch): Sketch {
@@ -136,6 +140,13 @@ export function constraintFor(s: Sketch, kind: ConstraintKind, selection: readon
   const id = newId(s, "k");
   const lines = entities.filter((e) => e.type === "line");
   const twoPoints = points.length === 2 && !entities.length;
+  const curves = entities.filter((e) => e.type !== "line");
+  if (kind === "fix") return points.length === 1 && !entities.length && points[0] !== ORIGIN ? { id, type: kind, p: points[0] } : null;
+  if (kind === "midpoint" || kind === "pointon") {
+    if (points.length !== 1 || entities.length !== 1 || (kind === "midpoint" && !lines.length) || pointsOf(entities[0]).includes(points[0])) return null;
+    return { id, type: kind, p: points[0], on: entities[0].id };
+  }
+  if (kind === "symmetric") return points.length === 2 && entities.length === 1 && lines.length === 1 ? { id, type: kind, a: points[0], b: points[1], line: lines[0].id } : null;
   if (kind === "horizontal" || kind === "vertical") {
     if (twoPoints) return { id, type: kind, a: points[0], b: points[1] };
     return lines.length === 1 && selection.length === 1 ? { id, type: kind, a: lines[0].a, b: lines[0].b } : null;
@@ -143,11 +154,39 @@ export function constraintFor(s: Sketch, kind: ConstraintKind, selection: readon
   if (kind === "coincident") return twoPoints ? { id, type: kind, a: points[0], b: points[1] } : null;
   if (entities.length !== 2 || points.length) return null;
   const [first, second] = entities;
+  if (kind === "concentric") return curves.length === 2 ? { id, type: kind, first: first.id, second: second.id } : null;
+  if (kind === "tangent") {
+    if (!curves.length) return null;
+    const [a, b] = first.type === "line" || second.type !== "line" ? [first, second] : [second, first];
+    const root = coincidentRoots(s);
+    if (a.type === "line" && b.type === "arc" && [b.a, b.b].some((p) => [a.a, a.b].some((q) => root(p) === root(q)))) return { id, type: "tangent", line: a.id, arc: b.id };
+    return { id, type: "touch", first: a.id, second: b.id };
+  }
   const ok = kind === "equal" ? (first.type === "line") === (second.type === "line") : lines.length === 2;
   return ok ? { id, type: kind, first: first.id, second: second.id } : null;
 }
 
+/** Equal on any number of lines, or of circles and arcs: each one not yet tied to the first gets a rule with it. */
+function addEqual(s: Sketch, selection: readonly string[]): Edit {
+  const chosen = selection.flatMap((id) => s.entities.find((e) => e.id === id) ?? []);
+  if (chosen.length !== selection.length || chosen.some((e) => (e.type === "line") !== (chosen[0].type === "line"))) return fail("Select only lines, or only circles and arcs.");
+  const group = new Map<string, string>();
+  const find = (x: string): string => (group.has(x) ? find(group.get(x)!) : x);
+  const join = (a: string, b: string) => { const x = find(a), y = find(b); if (x === y) return false; group.set(y, x); return true; };
+  for (const c of s.constraints) if (c.type === "equal") join(c.first, c.second);
+  let out = s;
+  for (const e of chosen.slice(1)) {
+    if (join(chosen[0].id, e.id)) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: "equal", first: chosen[0].id, second: e.id }] };
+  }
+  return out === s ? fail("This constraint is already there.") : { ok: true, sketch: out };
+}
+
+/** Is the button for this constraint open for what is selected? */
+export const canConstrain = (s: Sketch, kind: ConstraintKind, selection: readonly string[]): boolean =>
+  kind === "equal" && selection.length > 2 ? addEqual(s, selection).ok : !!constraintFor(s, kind, selection);
+
 export function addConstraint(s: Sketch, kind: ConstraintKind, selection: readonly string[]): Edit {
+  if (kind === "equal" && selection.length > 2) return addEqual(s, selection);
   const c = constraintFor(s, kind, selection);
   if (!c) return fail("The selection does not fit this constraint.");
   const same = s.constraints.some((o) => o.type === c.type && refs(o).slice().sort().join() === refs(c).slice().sort().join());
@@ -359,7 +398,7 @@ function transform(s: Sketch, ids: readonly string[], map: (p: Pt) => Pt, copy: 
   if (copy) {
     for (const c of s.constraints.filter(inside)) {
       const id = newId(out, "k");
-      const twin: SketchConstraint = "a" in c ? { ...c, id, a: at(c.a), b: at(c.b) } : "first" in c ? { ...c, id, first: entityNames.get(c.first)!, second: entityNames.get(c.second)! } : { ...c, id, line: entityNames.get(c.line)!, arc: entityNames.get(c.arc)! };
+      const twin: SketchConstraint = mapRefs<SketchConstraint>({ ...c, id }, (r) => entityNames.get(r) ?? at(r));
       if (holds(out, twin)) out = { ...out, constraints: [...out.constraints, twin] };
     }
     for (const d of s.dimensions) {
@@ -390,6 +429,40 @@ export function rotate(s: Sketch, ids: readonly string[], centre: Pt, degrees: n
   // quarter turns are exact
   const [cos, sin] = k === 0 ? [1, 0] : k === 90 ? [0, 1] : k === 180 ? [-1, 0] : k === 270 ? [0, -1] : [Math.cos((k * Math.PI) / 180), Math.sin((k * Math.PI) / 180)];
   return transform(s, ids, ([x, y]) => [centre[0] + (x - centre[0]) * cos - (y - centre[1]) * sin, centre[1] + (x - centre[0]) * sin + (y - centre[1]) * cos], false, false);
+}
+
+/**
+ * Moves the whole drawing so that `pointId` lands on (0, 0), and ties that point to the origin.
+ * What was attached to the old origin moves with the shape. Rules that only measured from the old origin are dropped.
+ */
+export function setAsOrigin(s: Sketch, pointId: string): Edit {
+  const chosen = s.points.find((p) => p.id === pointId);
+  if (!chosen) return fail("Select one point that is not already the origin.");
+  const dx = chosen.x, dy = chosen.y;
+  const moved = Math.hypot(dx, dy) > SAME;
+  let points = s.points.filter((p) => p.id !== pointId).map((p) => ({ ...p, x: p.x - dx, y: p.y - dy }));
+
+  // geometry drawn on the old origin needs a real point there, so that it travels with the rest
+  let old: string | undefined = ORIGIN;
+  if (moved) {
+    old = undefined;
+    if (s.entities.some((x) => pointsOf(x).includes(ORIGIN))) {
+      old = newId(s, "p");
+      points = [...points, { id: old, x: -dx, y: -dy }];
+    }
+  }
+  const at = (p: string) => (p === pointId ? ORIGIN : p === ORIGIN ? old ?? p : p);
+  const entities = s.entities.map((x): SketchEntity =>
+    x.type === "line" ? { ...x, a: at(x.a), b: at(x.b) } : x.type === "circle" ? { ...x, c: at(x.c) } : { ...x, c: at(x.c), a: at(x.a), b: at(x.b) });
+  const follow = <T extends SketchConstraint | SketchDimension>(list: T[]): T[] =>
+    list.flatMap((c): T[] => {
+      if (old === undefined && refs(c).includes(ORIGIN)) return [];
+      const next = mapRefs(c, at);
+      return ("a" in next && next.a === next.b) || (next.type === "fix" && next.p === ORIGIN) ? [] : [next];
+    });
+  const constraints = follow<SketchConstraint>(s.constraints), dimensions = follow<SketchDimension>(s.dimensions);
+  const dropped = s.constraints.length + s.dimensions.length - constraints.length - dimensions.length;
+  return { ok: true, sketch: { ...s, points, entities, constraints, dimensions }, dropped };
 }
 
 /** A copy moved from `from` to `to`; the originals stay. */
