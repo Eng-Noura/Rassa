@@ -19,6 +19,9 @@ import { useSteelSections } from "./use-steel-sections";
 import { isRodProfile } from "@/features/nesting/part-routing";
 import { areaPerMeterOf, weightPerMeterOf } from "@/features/nesting/report/profile-weight";
 import { ManualDrawing } from "./manual-drawing/manual-drawing";
+import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
+import type { Sketch } from "@/lib/sketch/model";
+import type { Solved } from "@/lib/sketch/solve";
 import type { PartSide, PartType, TakeoffPartRow } from "./types";
 
 type Tab = "2D" | "1D" | "ACC";
@@ -221,6 +224,8 @@ export function AddPartDialog({
   // the drawing tab stays mounted once opened, so switching tabs keeps the sketch; closing the window drops it
   const [mode, setMode] = React.useState<"size" | "draw">("size");
   const [drawn, setDrawn] = React.useState(false);
+  const [sketched, setSketched] = React.useState<DrawnState | null>(null);
+  const onSketch = React.useCallback((sketch: Sketch, solved: Solved | null) => setSketched({ sketch, solved }), []);
   const canDraw = !editing && tab === "2D";
   const drawing = canDraw && mode === "draw";
   const [fullScreen, setFullScreen] = React.useState(false);
@@ -357,7 +362,7 @@ export function AddPartDialog({
             <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
           </div>
         )}
-        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} fullScreen={full} /></div>}
+        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} fullScreen={full} onChange={onSketch} /><AddDrawnPart state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
         {drawing && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-muted-foreground">A drawing cannot be added as a part yet: saving is the next step.</p>

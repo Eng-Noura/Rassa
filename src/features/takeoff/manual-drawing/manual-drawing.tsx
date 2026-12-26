@@ -12,6 +12,7 @@ import { boxSelect, chainOf, pointsOfAll } from "@/lib/sketch/select";
 import { freeStep, snapAt, type Snap } from "@/lib/sketch/snap";
 import { addArc, addArc3, addCircle3, addConstraint, canConstrain, chamfer, copy, corners3, circumcentre, edgeOf, fillet, mirror, move, position, remove, rotate, setAsOrigin, setConstruction, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
 import { ORIGIN, coincidentRoots, emptySketch, type Sketch, type SketchConstraint, type SketchDimension } from "@/lib/sketch/model";
+import type { Solved } from "@/lib/sketch/solve";
 import { measureText, nextPicks, type Picked } from "@/lib/sketch/measure";
 import { solveSketch } from "@/lib/sketch/solve";
 import { DimensionLayer } from "./dimension-layer";
@@ -89,7 +90,7 @@ const marker = (kind: Snap["kind"], [x, y]: Pt): string => {
   return `M${x - 3} ${y}a3 3 0 1 0 6 0a3 3 0 1 0 -6 0`;
 };
 
-export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScreen: boolean }) {
+export function ManualDrawing({ active, fullScreen, onChange }: { active: boolean; fullScreen: boolean; onChange?: (sketch: Sketch, solved: Solved | null) => void }) {
   const { solver, failed } = useSolver();
   const [history, setHistory] = React.useState<History>({ past: [], now: emptySketch(), future: [] });
   const [tool, setTool] = React.useState<Tool>("select");
@@ -128,6 +129,7 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
   // while something is being dragged, everything on screen shows where it would end up
   const sketch = drag?.preview ?? history.now;
   const solved = React.useMemo(() => (solver ? solveSketch(solver, sketch) : null), [solver, sketch]);
+  React.useEffect(() => { onChange?.(sketch, solved); }, [sketch, solved, onChange]);
   const bad = new Set(solved ? [...solved.report.conflicting, ...solved.report.redundant] : []);
   const openPoints = solved && !solved.profile.ok ? (solved.profile.openPoints ?? []) : [];
 
