@@ -9,7 +9,7 @@ import { groupToRegion } from "./group-region";
 import { evaluateLayout, sheetBox, type Sheet } from "./layout";
 import type { Plan } from "./planner";
 import { regionPath } from "./preview-path";
-import { gridSheets, neededCells, pieceId, sheetPlan } from "./segment-grid";
+import { gridSheets, fewestSectors, neededCells, pieceId, radialLayout, roundCentre, sheetPlan, snapLines, snapSheet } from "./segment-grid";
 
 const PANEL = "rounded-lg border border-slate-700 bg-slate-900 p-3";
 const BTN = "rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700 disabled:opacity-40";
@@ -34,13 +34,14 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const L = x1 - x0, W = y1 - y0;
   const saved = (group.seg?.plan as { sheets?: Sheet[] } | undefined)?.sheets;
 
-  const [tab, setTab] = React.useState<"auto" | "manual">(saved ? "manual" : "auto");
+  const [tab, setTab] = React.useState<"auto" | "manual">(saved?.length ? "manual" : "auto");
   const [stock, setStock] = React.useState({ length: String(Math.max(nest.W, nest.H) || 6000), width: String(Math.min(nest.W, nest.H) || 1500) });
   const sl = Math.max(0, Number(stock.length) || 0), sw = Math.max(0, Number(stock.width) || 0);
   const [cells, setCells] = React.useState<{ columns: number; rows: number } | null>(null);
   const [history, setHistory] = React.useState<{ past: Sheet[][]; now: Sheet[]; future: Sheet[][] }>({ past: [], now: saved ?? [], future: [] });
   const [selected, setSelected] = React.useState("");
   const [pan, setPan] = React.useState(false);
+  const [snap, setSnap] = React.useState(true);
   const [view, setView] = React.useState({ zoom: 1, dx: 0, dy: 0 });
   const [drag, setDrag] = React.useState<{ id: string; sx: number; sy: number; x: number; y: number } | null>(null);
   const svg = React.useRef<SVGSVGElement>(null);
@@ -49,8 +50,14 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const grid = cells ?? needed;
   const tooMany = !!grid && grid.columns * grid.rows > 200;
   const auto = React.useMemo(() => (grid && !tooMany ? gridSheets(part, grid.columns, grid.rows) : []), [part, grid?.columns, grid?.rows, tooMany]); // eslint-disable-line react-hooks/exhaustive-deps
+  // round parts are cut from the centre; rectangles stay available as the other choice
+  const centre = React.useMemo(() => roundCentre(part), [part]);
+  const sectors = React.useMemo(() => (centre && sl && sw ? (fewestSectors(part, centre, sl - 2 * nest.mg, sw - 2 * nest.mg) ?? fewestSectors(part, centre, sl, sw)) : null), [part, centre, sl, sw, nest.mg]);
+  const [method, setMethod] = React.useState<"radial" | "grid">("radial");
+  const [count, setCount] = React.useState<number | null>(null);
+  const radial = tab === "auto" && method === "radial" && !!centre && !!(count ?? sectors);
   const sheets = tab === "auto" ? auto : history.now;
-  const result = React.useMemo(() => evaluateLayout(part, sheets), [part, sheets]);
+  const result = React.useMemo(() => (radial ? radialLayout(part, centre!, count ?? sectors!) : evaluateLayout(part, sheets)), [part, sheets, radial, centre, count, sectors]);
 
   const commit = (next: Sheet[]) => setHistory((h) => ({ past: [...h.past, h.now], now: next, future: [] }));
   const chosen = history.now.find((s) => s.id === selected);
@@ -66,7 +73,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const tooBig = result.segments.filter((s) => s.length > long + 0.5 || s.width > short + 0.5).length;
   const inMargin = result.segments.filter((s) => s.length > long - 2 * nest.mg + 0.5 || s.width > short - 2 * nest.mg + 0.5).length - tooBig;
   const uncovered = result.uncoveredMm2 > 100;
-  const ok = result.segments.length > 0 && !result.overlaps.length && !uncovered && !tooBig;
+  const ok = (radial || !tooMany) && result.segments.length > 0 && !result.overlaps.length && !uncovered && !tooBig;
 
   const size = Math.max(L, W);
   const vw = (L + size * 0.2) / view.zoom, vh = (W + size * 0.2) / view.zoom;
@@ -74,6 +81,11 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const font = Math.max(vw, vh) / 60;
   const at = (e: React.PointerEvent) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.current!.getScreenCTM()!.inverse());
   const round = (v: number, origin: number) => origin + Math.round((v - origin) / 10) * 10;
+
+  const linesFor = (id: string) => snapLines(part, history.now.filter((s) => s.id !== id));
+  // the sheet being dragged, or else the selected one: what its edges are sitting on
+  const active = tab === "manual" ? history.now.find((s) => s.id === (drag?.id || selected)) : undefined;
+  const guides = active ? snapSheet(drag?.id === active.id ? { ...active, x: drag.x, y: drag.y } : active, linesFor(active.id), 0.5) : null;
 
   const down = (e: React.PointerEvent, sheet?: Sheet) => {
     if (!pan && !(sheet && tab === "manual")) return;
@@ -88,7 +100,9 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
     const p = at(e);
     if (!drag.id) { setView((v) => ({ ...v, dx: v.dx - (p.x - drag.sx), dy: v.dy - (p.y - drag.sy) })); return; }
     const s = history.now.find((i) => i.id === drag.id)!;
-    setDrag({ ...drag, x: round(s.x + p.x - drag.sx, x0), y: round(s.y - (p.y - drag.sy), y0) });
+    const free = { ...s, x: s.x + p.x - drag.sx, y: s.y - (p.y - drag.sy) };
+    const stuck = snap ? snapSheet(free, linesFor(s.id), vw / 80) : null;
+    setDrag({ ...drag, x: stuck?.gx ? stuck.x : round(free.x, x0), y: stuck?.gy ? stuck.y : round(free.y, y0) });
   };
   const up = () => {
     const s = drag && history.now.find((i) => i.id === drag.id);
@@ -103,7 +117,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   return (
     <div className="space-y-3 text-slate-100">
       <div className="flex flex-wrap items-center gap-2">
-        <DialogTitle className="mr-4 text-base">Segmenting Tool</DialogTitle>
+        <DialogTitle className="mr-4 text-base text-white">Segmenting Tool</DialogTitle>
         {tabButton("auto", "Automatic Segmentation")}
         {tabButton("manual", "Manual Segmentation")}
       </div>
@@ -116,14 +130,26 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
             <p className="text-sm">{mm(L)} × {mm(W)} mm · {group.th || "?"} mm · qty {group.qty}</p>
           </div>
           <div className={`${PANEL} grid grid-cols-2 gap-2`}>
-            <Num label="Sheet length (mm)" value={stock.length} onChange={(v) => { setStock({ ...stock, length: v }); setCells(null); }} />
-            <Num label="Sheet width (mm)" value={stock.width} onChange={(v) => { setStock({ ...stock, width: v }); setCells(null); }} />
+            <Num label="Sheet length (mm)" value={stock.length} onChange={(v) => { setStock({ ...stock, length: v }); setCells(null); setCount(null); }} />
+            <Num label="Sheet width (mm)" value={stock.width} onChange={(v) => { setStock({ ...stock, width: v }); setCells(null); setCount(null); }} />
           </div>
           {tab === "auto" ? (
-            <div className={`${PANEL} grid grid-cols-2 gap-2`}>
-              <Num label="Segments along length" value={grid?.columns ?? ""} onChange={(v) => grid && setCells({ ...grid, columns: Math.max(1, Math.round(Number(v)) || 1) })} />
-              <Num label="Segments along width" value={grid?.rows ?? ""} onChange={(v) => grid && setCells({ ...grid, rows: Math.max(1, Math.round(Number(v)) || 1) })} />
-              <button type="button" className={`${BTN} col-span-2`} onClick={() => setCells(null)}>Auto - best</button>
+            <div className={`${PANEL} space-y-2`}>
+              {centre && (
+                <div className="flex flex-wrap gap-1">
+                  <button type="button" className={radial ? ON : BTN} disabled={!sectors} onClick={() => setMethod("radial")}>From centre{sectors ? ` (${sectors})` : ""}</button>
+                  <button type="button" className={radial ? BTN : ON} onClick={() => setMethod("grid")}>Rectangular</button>
+                </div>
+              )}
+              {radial ? (
+                <Num label="Number of equal segments" value={count ?? sectors ?? ""} onChange={(v) => setCount(Math.min(72, Math.max(2, Math.round(Number(v)) || 2)))} />
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <Num label="Segments along length" value={grid?.columns ?? ""} onChange={(v) => grid && setCells({ ...grid, columns: Math.max(1, Math.round(Number(v)) || 1) })} />
+                  <Num label="Segments along width" value={grid?.rows ?? ""} onChange={(v) => grid && setCells({ ...grid, rows: Math.max(1, Math.round(Number(v)) || 1) })} />
+                </div>
+              )}
+              <button type="button" className={`${BTN} w-full`} onClick={() => { setCells(null); setCount(null); setMethod("radial"); }}>Auto - best</button>
             </div>
           ) : (
             <div className={`${PANEL} space-y-2`}>
@@ -135,7 +161,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
                 <button type="button" className={BTN} disabled={!history.past.length} onClick={() => setHistory((h) => ({ past: h.past.slice(0, -1), now: h.past[h.past.length - 1], future: [h.now, ...h.future] }))}>Undo</button>
                 <button type="button" className={BTN} disabled={!history.future.length} onClick={() => setHistory((h) => ({ past: [...h.past, h.now], now: h.future[0], future: h.future.slice(1) }))}>Redo</button>
               </div>
-              <p className="text-xs text-slate-400">Drag a sheet to move it (10 mm steps). Sheets may reach outside the part; only the overlap with the part counts.</p>
+              <p className="text-xs text-slate-400">Drag a sheet to move it (it sticks to part, hole and sheet edges). Sheets may reach outside the part; only the overlap with the part counts.</p>
               {chosen && (
                 <div className="grid grid-cols-2 gap-2">
                   {(["x", "y", "length", "width"] as const).map((k) => {
@@ -152,6 +178,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
           <div className={`${PANEL} space-y-2`}>
             <div className="flex flex-wrap gap-1">
               <button type="button" className={pan ? ON : BTN} onClick={() => setPan(!pan)}>Pan</button>
+              <button type="button" className={snap ? ON : BTN} onClick={() => setSnap(!snap)}>Snap</button>
               <button type="button" className={BTN} onClick={() => setView((v) => ({ ...v, zoom: v.zoom * 1.25 }))}>Zoom +</button>
               <button type="button" className={BTN} onClick={() => setView((v) => ({ ...v, zoom: v.zoom / 1.25 }))}>Zoom −</button>
               <button type="button" className={BTN} onClick={() => setView({ zoom: 1, dx: 0, dy: 0 })}>Fit View</button>
@@ -179,6 +206,18 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
                   </text>
                 );
               })}
+              {guides?.gx && (
+                <g pointerEvents="none">
+                  <line x1={guides.gx.at} x2={guides.gx.at} y1={-y1 - size} y2={-y0 + size} stroke="#4ade80" strokeWidth={font / 6} />
+                  <text x={guides.gx.at + font / 3} y={-y1 - font / 2} fontSize={font} fill="#4ade80">{guides.gx.label}</text>
+                </g>
+              )}
+              {guides?.gy && (
+                <g pointerEvents="none">
+                  <line x1={x0 - size} x2={x1 + size} y1={-guides.gy.at} y2={-guides.gy.at} stroke="#4ade80" strokeWidth={font / 6} />
+                  <text x={x1 + font} y={-guides.gy.at - font / 3} fontSize={font} fill="#4ade80">{guides.gy.label}</text>
+                </g>
+              )}
               <text x={(x0 + x1) / 2} y={-y0 + font * 1.6} fontSize={font} fill="#cbd5e1" textAnchor="middle">{mm(L)}</text>
               <text x={x0 - font} y={-(y0 + y1) / 2} fontSize={font} fill="#cbd5e1" textAnchor="middle" transform={`rotate(-90 ${x0 - font} ${-(y0 + y1) / 2})`}>{mm(W)}</text>
             </svg>
@@ -205,9 +244,9 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
               {inMargin > 0 && <p className="text-amber-400">{inMargin} segment(s) need the {nest.mg} mm edge margin set to 0 to be nested.</p>}
               {ok && <p className="text-green-400">No Overlap Detected</p>}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" className={BTN} onClick={() => { if (tab === "auto") setCells(null); else commit([]); setSelected(""); }}>Reset</button>
+                <button type="button" className={BTN} onClick={() => { if (tab === "auto") { setCells(null); setCount(null); setMethod("radial"); } else commit([]); setSelected(""); }}>Reset</button>
                 <button type="button" className={BTN} onClick={onClose}>Close</button>
-                <button type="button" className={PRIMARY} disabled={!ok || !onApprove} onClick={() => onApprove?.(sheetPlan(result, sheets))}>Apply Segments</button>
+                <button type="button" className={PRIMARY} disabled={!ok || !onApprove} onClick={() => onApprove?.(sheetPlan(result, radial ? [] : sheets))}>Apply Segments</button>
               </div>
             </div>
           </div>
