@@ -108,7 +108,9 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
     const nestShape = shapeAfterEdit(input, { geometry: existing.geometry as never, areaFormula: existing.areaFormula });
     const oldShape = cleanNestShape((existing.geometry as { nestShape?: unknown }).nestShape);
     shapeReplaced = !!oldShape && JSON.stringify(oldShape) !== JSON.stringify(cleanNestShape(nestShape));
-    const areaFormula = nestShape ? input.areaFormula?.trim() || existing.areaFormula : input.areaFormula;
+    // the stored formula belongs to the stored shape only: a plate that just became a circle must not keep "width*length"
+    const sameShape = !!oldShape && !shapeReplaced;
+    const areaFormula = nestShape ? input.areaFormula?.trim() || (sameShape ? existing.areaFormula : null) : input.areaFormula;
     next = { ...input, areaFormula, geometry: { ...input.geometry, nestShape: nestShape as never } };
   }
   const { props, ...columns } = await partData({
