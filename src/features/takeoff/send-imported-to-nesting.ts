@@ -40,7 +40,7 @@ export async function sendImportedToNesting(
   queueForNesting: (ids: string[], kind: "1D" | "2D") => void,
 ): Promise<SendResult> {
   const ids1D = parts.filter((p) => (p.partType === "HOT_ROLLED" || p.partType === "PIPE") && num(p.geometry.length) > 0).map((p) => p.id);
-  const plates = parts.filter((p) => p.partType === "PLATE");
+  const plates = parts.filter((p) => p.partType === "PLATE" || p.partType === "CONE"); // a cone is cut from sheet too
   const sent = plates.filter((p) => plateBoxMm(p) || nestShapeOf(p));
   const ids2D = sent.map((p) => p.id);
   const asBox = sent.filter((p) => !plainRectangleMm(p) && !nestShapeOf(p)).length;
