@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { derived } from "@/lib/geometry/exact-geometry";
 import { loopsToDxf } from "@/server/calc/dxf-out";
 import type { Sketch } from "@/lib/sketch/model";
+import { drawnPlate } from "@/lib/sketch/plate";
 import type { Solved } from "@/lib/sketch/solve";
 import { canAddPart } from "@/lib/sketch/status";
 
@@ -33,14 +34,12 @@ export function AddDrawnPart({ state, drawingId, nextItemNo, existing, onAdded }
     if (problem || !shape || !state) return;
     setBusy(true);
     try {
-      const length = shape.extentXMm / 1000, width = shape.extentYMm / 1000;
-      const cut = Math.max(0, length * width - shape.areaM2);
       const res = await fetch(existing ? `/api/takeoff/parts/${existing.id}` : "/api/takeoff/parts", {
         method: existing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           drawingId, itemNo: nextItemNo, ...existing?.keep, description: name.trim(), material: material.trim() || null, qty: Number(qty),
-          partType: "PLATE", thicknessMm: Number(thk), geometry: { length, width, cutoffFormula: cut > 1e-9 ? cut.toFixed(6) : null }, areaFormula: null,
+          partType: "PLATE", thicknessMm: Number(thk), geometry: drawnPlate(shape), areaFormula: null,
         }),
       });
       if (!res.ok) { toast.error(existing ? "Failed to update the part" : "Failed to add the part"); return; }
