@@ -72,7 +72,8 @@ export function solveSketch(solver: Gcs, input: Sketch): Solved {
     sketch = report.solved ? { ...sketch, dimensions: input.dimensions } : input;
     const profile = sketchProfile(sketch);
     last = { sketch, report, profile, status: sketchStatus(report, profile.ok) };
-    if (last.status !== "INVALID") break;
+    // only a run that did not converge is worth walking in smaller steps
+    if (report.solved || report.conflicting.length || !input.dimensions.length) break;
   }
   return last!;
 }

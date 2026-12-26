@@ -27,3 +27,10 @@ LGPL: المكتبة تفضل زي ما هي في ملف منفصل، ونضيف
 
 نقطة الأصل `origin` ثابتة، فالرسمة مش هتبقى Fully Defined غير لما تتربط بيها.
 `tangent` قيد زيادة عن قائمة الخطة، لأن Fillet محتاجه.
+
+## 4B: الشاشة والأدوات والقيود
+
+- `features/takeoff/manual-drawing/` (الشاشة) و`lib/sketch/edit.ts` (عمليات الأدوات).
+- `@salusoft89/planegcs` 1.3.0 بإصدار ثابت (وافق عليه صاحب المشروع). نص الرخصة: `public/licenses/planegcs.txt`.
+- لسه: Dimension والحالة (4C)، والحفظ وAdd Part والـ nesting والـ DXF (4D).
+- حدود معروفة: Fillet وChamfer بين خطين بس. نهاية Trim على خط تاني مش مربوطة بيه بقيد. مفيش pan/zoom باللمس.

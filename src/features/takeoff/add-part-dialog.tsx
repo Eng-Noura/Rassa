@@ -17,6 +17,7 @@ import { shapeToPart, type ShapeName } from "./parts-excel";
 import { useSteelSections } from "./use-steel-sections";
 import { isRodProfile } from "@/features/nesting/part-routing";
 import { areaPerMeterOf, weightPerMeterOf } from "@/features/nesting/report/profile-weight";
+import { ManualDrawing } from "./manual-drawing/manual-drawing";
 import type { PartSide, PartType, TakeoffPartRow } from "./types";
 
 type Tab = "2D" | "1D" | "ACC";
@@ -216,6 +217,11 @@ export function AddPartDialog({
   const [formulaOverride, setFormulaOverride] = React.useState<string | null>(null);
   const [formulaUnlocked, setFormulaUnlocked] = React.useState(false);
   const sections = useSteelSections();
+  // the drawing tab stays mounted once opened, so switching tabs keeps the sketch; closing the window drops it
+  const [mode, setMode] = React.useState<"size" | "draw">("size");
+  const [drawn, setDrawn] = React.useState(false);
+  const canDraw = !editing && tab === "2D";
+  const drawing = canDraw && mode === "draw";
   const set = <K extends keyof F>(k: K, v: F[K]) => setF((p) => ({ ...p, [k]: v }));
 
   React.useEffect(() => {
@@ -230,6 +236,8 @@ export function AddPartDialog({
     }
     setShowEq(false);
     setFormulaUnlocked(false);
+    setMode("size");
+    setDrawn(false);
   }, [open, nextItemNo, tabProp, editing]);
 
   // a typed profile that is in the section library fills in its weight (and paint area)
@@ -315,12 +323,33 @@ export function AddPartDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto p-4 sm:p-6">
+      <DialogContent
+        className="max-h-[92vh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto p-4 sm:p-6"
+        // Esc cancels the current drawing tool, and a stray click outside must not throw a drawing away
+        onEscapeKeyDown={(e) => { if (drawing) e.preventDefault(); }}
+        onInteractOutside={(e) => { if (drawn) e.preventDefault(); }}
+      >
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{desc}</DialogDescription>
+          <DialogTitle>{drawing ? "Add part by drawing" : title}</DialogTitle>
+          <DialogDescription>{drawing ? "Draw the outline and the holes, then constrain them (mm)." : desc}</DialogDescription>
         </DialogHeader>
 
+        {canDraw && (
+          <div className="grid grid-cols-2 gap-2" role="tablist">
+            <Button type="button" role="tab" aria-selected={!drawing} variant={drawing ? "outline" : "default"} onClick={() => setMode("size")}>By Dimensions</Button>
+            <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
+          </div>
+        )}
+        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} /></div>}
+        {drawing && (
+          <>
+            <p className="text-xs text-muted-foreground">A drawing cannot be added as a part yet: dimensions and saving are the next steps.</p>
+            <DialogFooter>
+              <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
+            </DialogFooter>
+          </>
+        )}
+        {!drawing && (<>
         {tab === "2D" && f.shape === "Custom" && (
           <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
             This plate has its own area formula (shown below), so it is kept as it is. Pick a shape to work its area out from sizes instead.
@@ -606,6 +635,7 @@ export function AddPartDialog({
             {busy ? <Loader2 className="animate-spin" /> : editing ? null : <Plus />} {editing ? "Save changes" : "Add part"}
           </Button>
         </DialogFooter>
+        </>)}
       </DialogContent>
     </Dialog>
   );

@@ -1,0 +1,338 @@
+// The drawing tools as pure functions: each takes a sketch and returns a new one (or a message why it cannot).
+import { TOL, meet } from "@/lib/geometry/exact-geometry";
+import type { Edge, Pt } from "@/features/nesting/segmentation/types";
+import { ORIGIN, coincidentRoots, type Sketch, type SketchConstraint, type SketchDimension, type SketchEntity } from "./model";
+
+export type Edit = { ok: true; sketch: Sketch; dropped?: number } | { ok: false; error: string };
+export type ConstraintKind = "horizontal" | "vertical" | "coincident" | "parallel" | "perpendicular" | "equal";
+
+const TAU = Math.PI * 2;
+/** Two drawn points closer than this are meant to be one (mm). */
+const SAME = 1e-6;
+const fail = (error: string): Edit => ({ ok: false, error });
+const mod = (a: number) => ((a % TAU) + TAU) % TAU;
+
+export function newId(s: Sketch, prefix: string): string {
+  const used = new Set([...s.points, ...s.entities, ...s.constraints, ...s.dimensions].map((i) => i.id));
+  let n = 1;
+  while (used.has(prefix + n)) n++;
+  return prefix + n;
+}
+
+export function position(s: Sketch, pointId: string): Pt {
+  if (pointId === ORIGIN) return [0, 0];
+  const p = s.points.find((q) => q.id === pointId)!;
+  return [p.x, p.y];
+}
+
+/** The point already there, or a new one. */
+export function pointAt(s: Sketch, at: Pt): { sketch: Sketch; id: string } {
+  if (Math.hypot(at[0], at[1]) <= SAME) return { sketch: s, id: ORIGIN };
+  const hit = s.points.find((p) => Math.hypot(p.x - at[0], p.y - at[1]) <= SAME);
+  if (hit) return { sketch: s, id: hit.id };
+  const id = newId(s, "p");
+  return { sketch: { ...s, points: [...s.points, { id, x: at[0], y: at[1] }] }, id };
+}
+
+export const pointsOf = (e: SketchEntity): string[] => (e.type === "line" ? [e.a, e.b] : e.type === "circle" ? [e.c] : [e.c, e.a, e.b]);
+const refs = (c: SketchConstraint | SketchDimension): string[] =>
+  "a" in c ? [c.a, c.b] : "first" in c ? [c.first, c.second] : "line" in c ? [c.line, c.arc] : [c.entity];
+
+/** Removes points nothing uses and rules that point at things that are gone. */
+export function prune(s: Sketch): Sketch {
+  const used = new Set(s.entities.flatMap(pointsOf));
+  const points = s.points.filter((p) => used.has(p.id));
+  const alive = new Set([ORIGIN, ...points.map((p) => p.id), ...s.entities.map((e) => e.id)]);
+  const keep = <T extends SketchConstraint | SketchDimension>(list: T[]) => list.filter((c) => refs(c).every((r) => alive.has(r)));
+  return { ...s, points, constraints: keep(s.constraints), dimensions: keep(s.dimensions) };
+}
+
+export function addLine(s: Sketch, from: Pt, to: Pt): Edit {
+  if (Math.hypot(to[0] - from[0], to[1] - from[1]) <= TOL) return fail("The line has no length.");
+  const a = pointAt(s, from), b = pointAt(a.sketch, to);
+  return { ok: true, sketch: { ...b.sketch, entities: [...b.sketch.entities, { id: newId(b.sketch, "l"), type: "line", a: a.id, b: b.id }] } };
+}
+
+export function addRectangle(s: Sketch, p: Pt, q: Pt): Edit {
+  if (Math.abs(p[0] - q[0]) <= TOL || Math.abs(p[1] - q[1]) <= TOL) return fail("The rectangle has no area.");
+  const corners: Pt[] = [p, [q[0], p[1]], q, [p[0], q[1]]];
+  let out = s;
+  const ids = corners.map((c) => { const r = pointAt(out, c); out = r.sketch; return r.id; });
+  ids.forEach((a, i) => {
+    const b = ids[(i + 1) % 4];
+    out = { ...out, entities: [...out.entities, { id: newId(out, "l"), type: "line", a, b }] };
+    out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: i % 2 ? "vertical" : "horizontal", a, b }] };
+  });
+  return { ok: true, sketch: out };
+}
+
+export function addCircle(s: Sketch, centre: Pt, through: Pt): Edit {
+  const r = Math.hypot(through[0] - centre[0], through[1] - centre[1]);
+  if (r <= TOL) return fail("The circle has no radius.");
+  const c = pointAt(s, centre);
+  return { ok: true, sketch: { ...c.sketch, entities: [...c.sketch.entities, { id: newId(c.sketch, "c"), type: "circle", c: c.id, r }] } };
+}
+
+/** Centre, start, then a direction for the end; counter-clockwise when `ccw`. */
+export function addArc(s: Sketch, centre: Pt, start: Pt, towards: Pt, ccw: boolean): Edit {
+  const r = Math.hypot(start[0] - centre[0], start[1] - centre[1]);
+  const angle = Math.atan2(towards[1] - centre[1], towards[0] - centre[0]);
+  const end: Pt = [centre[0] + r * Math.cos(angle), centre[1] + r * Math.sin(angle)];
+  if (r <= TOL || Math.hypot(end[0] - start[0], end[1] - start[1]) <= TOL) return fail("The arc has no length.");
+  const c = pointAt(s, centre), a = pointAt(c.sketch, start), b = pointAt(a.sketch, end);
+  return { ok: true, sketch: { ...b.sketch, entities: [...b.sketch.entities, { id: newId(b.sketch, "a"), type: "arc", c: c.id, a: a.id, b: b.id, ccw }] } };
+}
+
+export const remove = (s: Sketch, ids: readonly string[]): Sketch =>
+  prune({ ...s, entities: s.entities.filter((e) => !ids.includes(e.id) && !pointsOf(e).some((p) => ids.includes(p))), constraints: s.constraints.filter((c) => !ids.includes(c.id)) });
+
+// ------------------------------------------------------------------------------------------------ constraints
+export function constraintFor(s: Sketch, kind: ConstraintKind, selection: readonly string[]): SketchConstraint | null {
+  const entities = selection.flatMap((id) => s.entities.find((e) => e.id === id) ?? []);
+  const points = selection.filter((id) => id === ORIGIN || s.points.some((p) => p.id === id));
+  if (entities.length + points.length !== selection.length) return null;
+  const id = newId(s, "k");
+  const lines = entities.filter((e) => e.type === "line");
+  const twoPoints = points.length === 2 && !entities.length;
+  if (kind === "horizontal" || kind === "vertical") {
+    if (twoPoints) return { id, type: kind, a: points[0], b: points[1] };
+    return lines.length === 1 && selection.length === 1 ? { id, type: kind, a: lines[0].a, b: lines[0].b } : null;
+  }
+  if (kind === "coincident") return twoPoints ? { id, type: kind, a: points[0], b: points[1] } : null;
+  if (entities.length !== 2 || points.length) return null;
+  const [first, second] = entities;
+  const ok = kind === "equal" ? (first.type === "line") === (second.type === "line") : lines.length === 2;
+  return ok ? { id, type: kind, first: first.id, second: second.id } : null;
+}
+
+export function addConstraint(s: Sketch, kind: ConstraintKind, selection: readonly string[]): Edit {
+  const c = constraintFor(s, kind, selection);
+  if (!c) return fail("The selection does not fit this constraint.");
+  const same = s.constraints.some((o) => o.type === c.type && refs(o).slice().sort().join() === refs(c).slice().sort().join());
+  return same ? fail("This constraint is already there.") : { ok: true, sketch: { ...s, constraints: [...s.constraints, c] } };
+}
+
+/** Does the drawing as it stands obey the rule? Used to drop what a transform has broken. */
+function holds(s: Sketch, c: SketchConstraint | SketchDimension): boolean {
+  const dir = (id: string): Pt => {
+    const e = s.entities.find((x) => x.id === id) as Extract<SketchEntity, { type: "line" }>;
+    const a = position(s, e.a), b = position(s, e.b);
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    return [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+  };
+  const near = (v: number) => Math.abs(v) < 1e-6;
+  switch (c.type) {
+    case "horizontal": return "value" in c ? near(position(s, c.b)[0] - position(s, c.a)[0] - c.value) : near(position(s, c.a)[1] - position(s, c.b)[1]);
+    case "vertical": return "value" in c ? near(position(s, c.b)[1] - position(s, c.a)[1] - c.value) : near(position(s, c.a)[0] - position(s, c.b)[0]);
+    case "parallel": { const u = dir(c.first), v = dir(c.second); return near(u[0] * v[1] - u[1] * v[0]); }
+    case "perpendicular": { const u = dir(c.first), v = dir(c.second); return near(u[0] * v[0] + u[1] * v[1]); }
+    case "distance": return near(Math.hypot(position(s, c.b)[0] - position(s, c.a)[0], position(s, c.b)[1] - position(s, c.a)[1]) - c.value);
+    default: return true;
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ fillet, chamfer
+function corner(s: Sketch, pointId: string, setback: (halfAngle: number) => number) {
+  const root = coincidentRoots(s);
+  const at = s.entities.filter((e) => e.type !== "circle" && (root(e.a) === root(pointId) || root(e.b) === root(pointId)));
+  if (at.length !== 2 || at.some((e) => e.type !== "line")) return { error: "Select a corner where exactly two lines meet." };
+  const lines = at as Extract<SketchEntity, { type: "line" }>[];
+  const p = position(s, pointId);
+  const sides = lines.map((l) => {
+    const atA = root(l.a) === root(pointId);
+    const far = atA ? l.b : l.a, q = position(s, far);
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    return { line: l, atA, near: atA ? l.a : l.b, far, len, u: [(q[0] - p[0]) / len, (q[1] - p[1]) / len] as Pt };
+  });
+  const [u, v] = [sides[0].u, sides[1].u];
+  const half = Math.acos(Math.max(-1, Math.min(1, u[0] * v[0] + u[1] * v[1]))) / 2;
+  if (half < 1e-3 || half > Math.PI / 2 - 1e-3) return { error: "The two lines run in one direction: there is no corner." };
+  const t = setback(half);
+  if (t >= Math.min(sides[0].len, sides[1].len) - TOL) return { error: "Too large for these two lines." };
+  return { p, sides, half, t };
+}
+
+/** Pulls both lines back from the corner and moves their rules onto the new ends. */
+function cutCorner(s: Sketch, found: Exclude<ReturnType<typeof corner>, { error: string }>) {
+  let out = s;
+  const ends = found.sides.map((side) => {
+    const r = pointAt(out, [found.p[0] + side.u[0] * found.t, found.p[1] + side.u[1] * found.t]);
+    out = r.sketch;
+    out = { ...out, entities: out.entities.map((e) => (e.id === side.line.id ? { ...side.line, ...(side.atA ? { a: r.id } : { b: r.id }) } : e)) };
+    return r.id;
+  });
+  const moved = <T extends SketchConstraint | SketchDimension>(list: T[]) =>
+    list.flatMap((c): T[] => {
+      if (!("a" in c)) return c.type === "equal" && found.sides.some((x) => x.line.id === c.first || x.line.id === c.second) ? [] : [c];
+      const i = found.sides.findIndex((x) => (c.a === x.near && c.b === x.far) || (c.b === x.near && c.a === x.far));
+      if (i >= 0 && !("value" in c)) return [{ ...c, a: c.a === found.sides[i].near ? ends[i] : c.a, b: c.b === found.sides[i].near ? ends[i] : c.b }];
+      return found.sides.some((x) => x.near === c.a || x.near === c.b) ? [] : [c];
+    });
+  const before = out.constraints.length + out.dimensions.length;
+  out = { ...out, constraints: moved(out.constraints), dimensions: moved(out.dimensions) };
+  return { sketch: out, ends, dropped: before - out.constraints.length - out.dimensions.length };
+}
+
+export function fillet(s: Sketch, pointId: string, radius: number): Edit {
+  if (!(radius > TOL)) return fail("Enter a radius larger than 0.");
+  const found = corner(s, pointId, (half) => radius / Math.tan(half));
+  if ("error" in found) return fail(found.error!);
+  const [u, v] = [found.sides[0].u, found.sides[1].u];
+  const bis: Pt = [u[0] + v[0], u[1] + v[1]];
+  const k = radius / Math.sin(found.half) / Math.hypot(bis[0], bis[1]);
+  const cut = cutCorner(s, found);
+  const centre = pointAt(cut.sketch, [found.p[0] + bis[0] * k, found.p[1] + bis[1] * k]);
+  let out = centre.sketch;
+  const arc = newId(out, "a");
+  // arriving along line 1 (direction −u) and leaving along line 2 (direction v) turns this way
+  out = { ...out, entities: [...out.entities, { id: arc, type: "arc", c: centre.id, a: cut.ends[0], b: cut.ends[1], ccw: -u[0] * v[1] + u[1] * v[0] > 0 }] };
+  for (const side of found.sides) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: "tangent", line: side.line.id, arc }] };
+  return { ok: true, sketch: prune(out), dropped: cut.dropped };
+}
+
+export function chamfer(s: Sketch, pointId: string, distance: number): Edit {
+  if (!(distance > TOL)) return fail("Enter a distance larger than 0.");
+  const found = corner(s, pointId, () => distance);
+  if ("error" in found) return fail(found.error!);
+  const cut = cutCorner(s, found);
+  const line: SketchEntity = { id: newId(cut.sketch, "l"), type: "line", a: cut.ends[0], b: cut.ends[1] };
+  return { ok: true, sketch: prune({ ...cut.sketch, entities: [...cut.sketch.entities, line] }), dropped: cut.dropped };
+}
+
+// ------------------------------------------------------------------------------------------------ trim
+export function edgeOf(s: Sketch, e: SketchEntity): Edge {
+  if (e.type === "line") return { a: position(s, e.a), b: position(s, e.b) };
+  const c = position(s, e.c);
+  if (e.type === "circle") {
+    const a: Pt = [c[0] + e.r, c[1]];
+    return { a, b: a, arc: { c, r: e.r, a0: 0, sweep: TAU } };
+  }
+  const a = position(s, e.a), b = position(s, e.b);
+  const a0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
+  const turn = mod(Math.atan2(b[1] - c[1], b[0] - c[0]) - a0);
+  return { a, b, arc: { c, r: Math.hypot(a[0] - c[0], a[1] - c[1]), a0, sweep: e.ccw ? turn : turn - TAU } };
+}
+
+/** 0 at the start of the edge, 1 at its end. */
+function along(edge: Edge, p: Pt): number {
+  if (!edge.arc) {
+    const u = [edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]];
+    return ((p[0] - edge.a[0]) * u[0] + (p[1] - edge.a[1]) * u[1]) / (u[0] * u[0] + u[1] * u[1]);
+  }
+  const { c, a0, sweep } = edge.arc;
+  const d = mod((Math.atan2(p[1] - c[1], p[0] - c[0]) - a0) * Math.sign(sweep));
+  return d / Math.abs(sweep);
+}
+
+/** Removes the piece under the click, between the nearest crossings with other shapes. */
+export function trim(s: Sketch, entityId: string, click: Pt): Edit {
+  const e = s.entities.find((x) => x.id === entityId);
+  if (!e) return fail("Click on a line, arc or circle.");
+  const edge = edgeOf(s, e);
+  const crossings: { t: number; p: Pt }[] = [];
+  for (const other of s.entities) {
+    if (other.id === e.id) continue;
+    const hit = meet(edge, edgeOf(s, other));
+    if (hit === "overlap") continue;
+    for (const p of hit) crossings.push({ t: along(edge, p), p });
+  }
+  const closed = e.type === "circle";
+  const inner = crossings.filter((x) => closed || (x.t > 1e-9 && x.t < 1 - 1e-9)).sort((a, b) => a.t - b.t).filter((x, i, all) => i === 0 || x.t - all[i - 1].t > 1e-9);
+  if (!inner.length || (closed && inner.length < 2)) return { ok: true, sketch: remove(s, [e.id]) };
+
+  const t = Math.max(0, Math.min(1, along(edge, click)));
+  const after = inner.findIndex((x) => x.t > t);
+  let pieces: [Pt, Pt][];
+  if (closed) {
+    const hi = after < 0 ? 0 : after;
+    const lo = (hi + inner.length - 1) % inner.length;
+    pieces = [[inner[hi].p, inner[lo].p]];
+  } else {
+    const hi = after < 0 ? inner.length : after;
+    pieces = [];
+    if (hi > 0) pieces.push([edge.a, inner[hi - 1].p]);
+    if (hi < inner.length) pieces.push([inner[hi].p, edge.b]);
+  }
+
+  let out: Sketch = { ...s, entities: s.entities.filter((x) => x.id !== e.id) };
+  // its own H/V rules follow the pieces; rules about its length or the removed ends go
+  const own = e.type === "line" ? s.constraints.filter((c) => (c.type === "horizontal" || c.type === "vertical") && [c.a, c.b].includes(e.a) && [c.a, c.b].includes(e.b)) : [];
+  out = { ...out, constraints: out.constraints.filter((c) => !own.includes(c) && !(c.type === "equal" && [c.first, c.second].includes(e.id))) };
+  pieces.forEach(([p, q], i) => {
+    const a = pointAt(out, p), b = pointAt(a.sketch, q);
+    out = b.sketch;
+    const id = i === 0 ? e.id : newId({ ...out, entities: s.entities }, e.type === "line" ? "l" : "a");
+    const piece: SketchEntity = e.type === "line" ? { id, type: "line", a: a.id, b: b.id } : { id, type: "arc", c: e.c, a: a.id, b: b.id, ccw: e.type === "arc" ? e.ccw : true };
+    out = { ...out, entities: [...out.entities, piece] };
+    for (const c of own) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: c.type as "horizontal" | "vertical", a: a.id, b: b.id }] };
+  });
+  return { ok: true, sketch: prune(out) };
+}
+
+// ------------------------------------------------------------------------------------------------ move, rotate, mirror
+function transform(s: Sketch, ids: readonly string[], map: (p: Pt) => Pt, copy: boolean, flips: boolean): Edit {
+  const chosen = s.entities.filter((e) => ids.includes(e.id));
+  if (!chosen.length) return fail("Select the lines, arcs or circles first.");
+  let out = s;
+  const renamed = new Map<string, string>();
+  for (const old of new Set(chosen.flatMap(pointsOf))) {
+    const from = position(s, old), to = map(from);
+    const stays = Math.hypot(to[0] - from[0], to[1] - from[1]) <= SAME;
+    if (stays) renamed.set(old, old);
+    else if (copy || old === ORIGIN) {
+      const r = pointAt(out, to);
+      out = r.sketch;
+      renamed.set(old, r.id);
+    } else {
+      renamed.set(old, old);
+      out = { ...out, points: out.points.map((p) => (p.id === old ? { ...p, x: to[0], y: to[1] } : p)) };
+    }
+  }
+  const at = (p: string) => renamed.get(p) ?? p;
+  const entityNames = new Map<string, string>();
+  const changed = chosen.map((e): SketchEntity => {
+    const id = copy ? newId({ ...out, entities: [...out.entities, ...[...entityNames.values()].map((i) => ({ ...e, id: i }))] }, e.type[0]) : e.id;
+    entityNames.set(e.id, id);
+    if (e.type === "line") return { ...e, id, a: at(e.a), b: at(e.b) };
+    if (e.type === "circle") return { ...e, id, c: at(e.c) };
+    return { ...e, id, c: at(e.c), a: at(e.a), b: at(e.b), ccw: flips ? !e.ccw : e.ccw };
+  });
+  out = { ...out, entities: copy ? [...out.entities, ...changed] : out.entities.map((e) => changed.find((c) => c.id === e.id) ?? e) };
+
+  const mine = new Set([...chosen.map((e) => e.id), ...chosen.flatMap(pointsOf)]);
+  const inside = (c: SketchConstraint | SketchDimension) => refs(c).every((r) => mine.has(r));
+  if (copy) {
+    for (const c of s.constraints.filter(inside)) {
+      const id = newId(out, "k");
+      const twin: SketchConstraint = "a" in c ? { ...c, id, a: at(c.a), b: at(c.b) } : "first" in c ? { ...c, id, first: entityNames.get(c.first)!, second: entityNames.get(c.second)! } : { ...c, id, line: entityNames.get(c.line)!, arc: entityNames.get(c.arc)! };
+      if (holds(out, twin)) out = { ...out, constraints: [...out.constraints, twin] };
+    }
+    return { ok: true, sketch: out };
+  }
+  const follow = <T extends SketchConstraint | SketchDimension>(c: T): T => ("a" in c && inside(c) ? { ...c, a: at(c.a), b: at(c.b) } : c);
+  const before = out.constraints.length + out.dimensions.length;
+  const turned = out.constraints.map((c) => follow<SketchConstraint>(c)).map((c): SketchConstraint => (!holds(out, c) && (c.type === "horizontal" || c.type === "vertical") && inside(c) ? { ...c, type: c.type === "horizontal" ? ("vertical" as const) : ("horizontal" as const) } : c));
+  out = { ...out, constraints: turned.filter((c) => holds(out, c)), dimensions: out.dimensions.map(follow).filter((d) => holds(out, d)) };
+  return { ok: true, sketch: prune(out), dropped: before - out.constraints.length - out.dimensions.length };
+}
+
+export const move = (s: Sketch, ids: readonly string[], from: Pt, to: Pt): Edit =>
+  transform(s, ids, (p) => [p[0] + to[0] - from[0], p[1] + to[1] - from[1]], false, false);
+
+export function rotate(s: Sketch, ids: readonly string[], centre: Pt, degrees: number): Edit {
+  const k = ((degrees % 360) + 360) % 360;
+  // quarter turns are exact
+  const [cos, sin] = k === 0 ? [1, 0] : k === 90 ? [0, 1] : k === 180 ? [-1, 0] : k === 270 ? [0, -1] : [Math.cos((k * Math.PI) / 180), Math.sin((k * Math.PI) / 180)];
+  return transform(s, ids, ([x, y]) => [centre[0] + (x - centre[0]) * cos - (y - centre[1]) * sin, centre[1] + (x - centre[0]) * sin + (y - centre[1]) * cos], false, false);
+}
+
+/** A mirrored copy about the line through p and q. */
+export function mirror(s: Sketch, ids: readonly string[], p: Pt, q: Pt): Edit {
+  const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+  if (len <= TOL) return fail("The mirror axis needs two different points.");
+  const ux = (q[0] - p[0]) / len, uy = (q[1] - p[1]) / len;
+  return transform(s, ids, ([x, y]) => {
+    const t = (x - p[0]) * ux + (y - p[1]) * uy;
+    return [2 * (p[0] + ux * t) - x, 2 * (p[1] + uy * t) - y];
+  }, true, true);
+}

@@ -44,7 +44,7 @@ function onSegment(e: Edge, p: Pt): boolean {
 
 // ------------------------------------------------------------------------------------------------ intersections
 /** Points two edges share, or "overlap" when they run along each other. */
-function meet(p: Edge, q: Edge): Pt[] | "overlap" {
+export function meet(p: Edge, q: Edge): Pt[] | "overlap" {
   if (p.arc && !q.arc) return meet(q, p);
   if (!p.arc && !q.arc) {
     const u = sub(p.b, p.a), v = sub(q.b, q.a), len = Math.hypot(u[0], u[1]);
