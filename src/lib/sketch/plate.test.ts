@@ -43,3 +43,12 @@ describe("a drawn plate as a part", () => {
     expect(regionArea(readGeometry(storeGeometry(profile.region)))).toBeCloseTo(regionArea(profile.region), 6);
   });
 });
+
+describe("a drawn circle", () => {
+  const profile = sketchProfile(done(addCircle(emptySketch(), [0, 0], [1000, 0])));
+  if (!profile.ok) throw new Error(profile.problems.join());
+
+  it("is kept as a circle, so that it nests round without a DXF", () => {
+    expect(drawnPlate(derived(profile.region))).toEqual({ length: 2, width: 2, cutoffFormula: null, nestShape: { kind: "circle", d: 2000 } });
+  });
+});
