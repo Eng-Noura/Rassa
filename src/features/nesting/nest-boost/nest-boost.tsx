@@ -22,7 +22,7 @@ import { remnantLines } from "./remnants";
 import { buildMaterialRequests, toMaterialPayload, type MaterialRequestLine, type RequestUnit } from "./material-requests";
 import { EmptyPanel, KpiTile, PaneTabs, Panel, stepStates, WorkflowStepper, WorkspaceHeader, type WorkflowStep } from "../ui/workspace-ui";
 import { classifyAll, type FitResult } from "../segmentation/fit";
-import { SegmentDialog } from "../segmentation/segment-dialog";
+import { SegmentTool } from "../segmentation/segment-tool";
 import { childrenOf, commitSegmentation, expandRemoval, patchGroup, removeSegmentation } from "../segmentation/commit";
 import type { Plan } from "../segmentation/planner";
 import { decodeSnapshot, encodeSnapshot } from "./persist";
@@ -2429,7 +2429,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
       <ImportReviewDialog fileImport={fileImport} />
 
-      <SegmentDialog
+      <SegmentTool
         open={!!segGroup}
         onOpenChange={(o) => !o && setSegGroup(null)}
         group={segGroup}
