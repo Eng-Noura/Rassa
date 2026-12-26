@@ -36,10 +36,11 @@ export function chainOf(s: Sketch, entityId: string): string[] {
     const e = s.entities.find((x) => x.id === id)!;
     return e.type === "line" ? [root(e.a), root(e.b)] : e.type === "arc" ? [root(e.a), root(e.b)] : [];
   };
+  const dashed = (id: string) => !!s.entities.find((x) => x.id === id)!.construction;
   const found = new Set([entityId]);
   for (const id of found) {
     const mine = ends(id);
-    for (const e of s.entities) if (!found.has(e.id) && ends(e.id).some((p) => mine.includes(p))) found.add(e.id);
+    for (const e of s.entities) if (!found.has(e.id) && dashed(e.id) === dashed(entityId) && ends(e.id).some((p) => mine.includes(p))) found.add(e.id);
   }
   return [...found];
 }

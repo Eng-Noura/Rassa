@@ -4,8 +4,9 @@ import { make_gcs_wrapper } from "@salusoft89/planegcs";
 import type { Pt } from "@/features/nesting/segmentation/types";
 import { changeKind, dimensionFor, shownValue, withValue, type DimensionKind } from "./dimension";
 import { addDrawnRectangle3 } from "./draw";
-import { addArc3, addCircle, addCircle3, addLine, addRectangle, copy, position, rotate, type Edit } from "./edit";
+import { addArc3, addCircle, addCircle3, addLine, addRectangle, copy, fillet, position, rotate, setConstruction, type Edit } from "./edit";
 import { measureText, nextPicks } from "./measure";
+import { chainOf } from "./select";
 import { SketchSchema, emptySketch, type Sketch } from "./model";
 import { solveSketch, type Gcs } from "./solve";
 
@@ -90,6 +91,19 @@ describe("rotate", () => {
     const d = made(s, ["l1"], [500, -100]);
     const turned = rotate({ ...s, dimensions: [d] }, ["l1", "l2", "l3", "l4"], [0, 0], 90);
     expect(turned.ok && turned.sketch.dimensions[0]).toMatchObject({ type: "vertical", value: 1000 });
+  });
+});
+
+describe("construction geometry", () => {
+  it("stays out of the outline but can still be used", () => {
+    const s = ok(addLine(rect(), [0, 0], [1000, 500]));
+    expect(solveSketch(solver, s).profile.ok).toBe(false);
+    const guided = setConstruction(s, ["l5"], true);
+    expect(SketchSchema.parse(guided).entities.at(-1)).toMatchObject({ construction: true });
+    expect(solveSketch(solver, guided).profile.ok).toBe(true);
+    expect(chainOf(guided, "l1").sort()).toEqual(["l1", "l2", "l3", "l4"]);
+    expect(fillet(guided, "p2", 50).ok).toBe(true);
+    expect(setConstruction(guided, ["l5"], false).entities.at(-1)).not.toHaveProperty("construction");
   });
 });
 

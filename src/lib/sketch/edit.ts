@@ -117,6 +117,17 @@ export function corners3(p: Pt, q: Pt, r: Pt): Pt[] {
   return [p, q, [q[0] + n[0] * h, q[1] + n[1] * h], [p[0] + n[0] * h, p[1] + n[1] * h]];
 }
 
+/** Turns shapes into construction (dashed) geometry, or back into outline. */
+export const setConstruction = (s: Sketch, ids: readonly string[], on: boolean): Sketch => ({
+  ...s,
+  entities: s.entities.map((x): SketchEntity => {
+    if (!ids.includes(x.id)) return x;
+    const { construction: _old, ...rest } = x;
+    void _old;
+    return on ? { ...rest, construction: true } : rest;
+  }),
+});
+
 // ------------------------------------------------------------------------------------------------ constraints
 export function constraintFor(s: Sketch, kind: ConstraintKind, selection: readonly string[]): SketchConstraint | null {
   const entities = selection.flatMap((id) => s.entities.find((e) => e.id === id) ?? []);
@@ -165,7 +176,10 @@ function holds(s: Sketch, c: SketchConstraint | SketchDimension): boolean {
 // ------------------------------------------------------------------------------------------------ fillet, chamfer
 function corner(s: Sketch, pointId: string, setback: (halfAngle: number) => number) {
   const root = coincidentRoots(s);
-  const at = s.entities.filter((e) => e.type !== "circle" && (root(e.a) === root(pointId) || root(e.b) === root(pointId)));
+  const meeting = s.entities.filter((e) => e.type !== "circle" && (root(e.a) === root(pointId) || root(e.b) === root(pointId)));
+  // construction lines through a corner of the outline do not stop it being rounded
+  const outline = meeting.filter((e) => !e.construction);
+  const at = outline.length === 2 ? outline : meeting;
   if (at.length !== 2 || at.some((e) => e.type !== "line")) return { error: "Select a corner where exactly two lines meet." };
   const lines = at as Extract<SketchEntity, { type: "line" }>[];
   const p = position(s, pointId);
@@ -216,7 +230,7 @@ export function fillet(s: Sketch, pointId: string, radius: number): Edit {
   let out = centre.sketch;
   const arc = newId(out, "a");
   // arriving along line 1 (direction −u) and leaving along line 2 (direction v) turns this way
-  out = { ...out, entities: [...out.entities, { id: arc, type: "arc", c: centre.id, a: cut.ends[0], b: cut.ends[1], ccw: -u[0] * v[1] + u[1] * v[0] > 0 }] };
+  out = { ...out, entities: [...out.entities, { id: arc, type: "arc", c: centre.id, a: cut.ends[0], b: cut.ends[1], ccw: -u[0] * v[1] + u[1] * v[0] > 0, ...(found.sides.every((x) => x.line.construction) ? { construction: true } : {}) }] };
   for (const side of found.sides) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: "tangent", line: side.line.id, arc }] };
   out = { ...out, dimensions: [...out.dimensions, { id: newId(out, "d"), type: "radius", entity: arc, value: radius }] };
   return { ok: true, sketch: prune(out), dropped: cut.dropped };
@@ -227,7 +241,7 @@ export function chamfer(s: Sketch, pointId: string, distance: number): Edit {
   const found = corner(s, pointId, () => distance);
   if ("error" in found) return fail(found.error!);
   const cut = cutCorner(s, found);
-  const line: SketchEntity = { id: newId(cut.sketch, "l"), type: "line", a: cut.ends[0], b: cut.ends[1] };
+  const line: SketchEntity = { id: newId(cut.sketch, "l"), type: "line", a: cut.ends[0], b: cut.ends[1], ...(found.sides.every((x) => x.line.construction) ? { construction: true } : {}) };
   return { ok: true, sketch: prune({ ...cut.sketch, entities: [...cut.sketch.entities, line] }), dropped: cut.dropped };
 }
 
@@ -295,7 +309,7 @@ export function trim(s: Sketch, entityId: string, click: Pt): Edit {
     out = b.sketch;
     const id = i === 0 ? e.id : newId({ ...out, entities: s.entities }, e.type === "line" ? "l" : "a");
     const piece: SketchEntity = e.type === "line" ? { id, type: "line", a: a.id, b: b.id } : { id, type: "arc", c: e.c, a: a.id, b: b.id, ccw: e.type === "arc" ? e.ccw : true };
-    out = { ...out, entities: [...out.entities, piece] };
+    out = { ...out, entities: [...out.entities, e.construction ? { ...piece, construction: true } : piece] };
     for (const c of own) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: c.type as "horizontal" | "vertical", a: a.id, b: b.id }] };
   });
   const root = coincidentRoots(out);

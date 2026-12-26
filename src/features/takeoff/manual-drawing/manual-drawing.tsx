@@ -10,7 +10,7 @@ import { dragSketch } from "@/lib/sketch/drag";
 import { addDrawnCircle, addDrawnLine, addDrawnRectangle, addDrawnRectangle3, readTyped, type Shape } from "@/lib/sketch/draw";
 import { boxSelect, chainOf, pointsOfAll } from "@/lib/sketch/select";
 import { freeStep, snapAt, type Snap } from "@/lib/sketch/snap";
-import { addArc, addArc3, addCircle3, addConstraint, chamfer, constraintFor, copy, corners3, circumcentre, edgeOf, fillet, mirror, move, position, remove, rotate, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
+import { addArc, addArc3, addCircle3, addConstraint, chamfer, constraintFor, copy, corners3, circumcentre, edgeOf, fillet, mirror, move, position, remove, rotate, setConstruction, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
 import { ORIGIN, coincidentRoots, emptySketch, type Sketch, type SketchConstraint, type SketchDimension } from "@/lib/sketch/model";
 import { measureText, nextPicks, type Picked } from "@/lib/sketch/measure";
 import { solveSketch } from "@/lib/sketch/solve";
@@ -62,6 +62,7 @@ type Drag = { from: Pt; screen: Pt; moved: boolean; preview: Sketch | null } & (
   | { kind: "shape"; id: string; note: string }
   | { kind: "label"; id: string }
 );
+const DRAWING: readonly Tool[] = ["line", "polyline", "rectangle", "circle", "arc"];
 const MARK: Record<SketchConstraint["type"], string> = { horizontal: "H", vertical: "V", coincident: "C", parallel: "∥", perpendicular: "⊥", equal: "=", tangent: "T" };
 
 interface View { scale: number; x: number; y: number } // screen = (x + wx·scale, y − wy·scale)
@@ -112,6 +113,8 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
   /** the right-click list of dimension kinds; for a placed dimension it changes that one */
   const [menu, setMenu] = React.useState<{ x: number; y: number; id?: string } | null>(null);
   const root = React.useRef<HTMLDivElement>(null);
+  /** new shapes are drawn as construction geometry */
+  const [construction, setConstructionMode] = React.useState(false);
   const [ortho, setOrtho] = React.useState(false);
   /** Move, Copy, Rotate, Mirror: the shapes are chosen (Enter) and the points come next */
   const [armed, setArmed] = React.useState(false);
@@ -176,11 +179,20 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
   };
   const apply = (edit: Edit) => {
     if (!edit.ok) { setMessage(edit.error); return false; }
-    commit(edit.sketch, edit.dropped ? `${edit.dropped} constraint(s) or dimension(s) no longer fit and were removed.` : "");
+    const old = new Set(history.now.entities.map((e) => e.id));
+    const next = construction && DRAWING.includes(tool) ? setConstruction(edit.sketch, edit.sketch.entities.filter((e) => !old.has(e.id)).map((e) => e.id), true) : edit.sketch;
+    commit(next, edit.dropped ? `${edit.dropped} constraint(s) or dimension(s) no longer fit and were removed.` : "");
     return true;
   };
   const undo = () => { reset(); setSelection([]); setHistory((h) => (h.past.length ? { past: h.past.slice(0, -1), now: h.past[h.past.length - 1], future: [h.now, ...h.future] } : h)); };
   const redo = () => { reset(); setSelection([]); setHistory((h) => (h.future.length ? { past: [...h.past, h.now], now: h.future[0], future: h.future.slice(1) } : h)); };
+  // the check box speaks for the selected shapes, or for what is drawn next when none is selected
+  const chosen = sketch.entities.filter((e) => selection.includes(e.id));
+  const dashed = chosen.length ? chosen.every((e) => e.construction) : construction;
+  const toggleConstruction = () => {
+    if (chosen.length) commit(setConstruction(sketch, chosen.map((e) => e.id), !dashed), "", selection);
+    else setConstructionMode(!construction);
+  };
   const erase = () => { if (selection.length) commit(remove(sketch, selection)); };
 
   // ---------------------------------------------------------------- dimensions
@@ -316,6 +328,7 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
       else if (e.key === "F8") setOrtho((v) => !v);
       else if (ctrl && key === "a") { pick("select"); setSelection([...sketch.entities, ...sketch.dimensions].map((i) => i.id)); }
       else if (!ctrl && typedShape && clicks.length && /^[0-9.-]$/.test(e.key)) setTyped(e.key);
+      else if (!ctrl && !e.altKey && key === "x") toggleConstruction();
       else if (!ctrl && !e.altKey && SHORTCUTS[key]) pick(SHORTCUTS[key]);
       else if (e.key === "Delete" || e.key === "Backspace") erase();
       else if (ctrl && e.key.toLowerCase() === "z") { if (e.shiftKey) redo(); else undo(); }
@@ -678,6 +691,11 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
         <button type="button" className={`${btn} ${snapGrid ? on : ""}`} aria-pressed={snapGrid} onClick={() => setSnapGrid((v) => !v)}><Magnet className={icon} />Grid snap {step} mm</button>
         <button type="button" className={`${btn} ${ortho ? on : ""}`} aria-pressed={ortho} onClick={() => setOrtho((v) => !v)} title="Hold the cursor level or upright (F8, or Shift)">Ortho</button>
         <button type="button" className={btn} disabled={!sketch.entities.length} onClick={() => commit(emptySketch())}>Clear</button>
+        <label className={`${btn} cursor-pointer`} title="Dashed guide geometry, not part of the outline (X)">
+          {/* it gives the focus back so that Enter and the letter keys keep working on the drawing */}
+          <input type="checkbox" checked={dashed} onChange={(e) => { e.target.blur(); toggleConstruction(); }} />
+          Construction{chosen.length ? ` (${chosen.length} selected)` : ""}
+        </label>
         {(tool === "fillet" || tool === "chamfer") && (
           <label className="flex items-center gap-1 text-xs">{tool === "fillet" ? "Radius (mm)" : "Distance (mm)"}<Input className="h-7 w-24" type="number" min={0} step="any" value={radius} onChange={(e) => setRadius(e.target.value)} /></label>
         )}
@@ -703,7 +721,7 @@ export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScr
           <line x1="0" x2="100%" y1={origin[1]} y2={origin[1]} stroke="#7f3b4a" />
           <line y1="0" y2="100%" x1={origin[0]} x2={origin[0]} stroke="#3d7a52" />
           {sketch.entities.map((e) => (
-            <path key={e.id} d={pathOf(edgeOf(sketch, e))} fill="none" stroke={marked.includes(e.id) ? "#ff9f1c" : under === e.id ? "#fde047" : "#4ea1ff"} strokeWidth={under === e.id ? "4" : "2.5"} />
+            <path key={e.id} d={pathOf(edgeOf(sketch, e))} fill="none" stroke={marked.includes(e.id) ? "#ff9f1c" : under === e.id ? "#fde047" : "#4ea1ff"} strokeWidth={under === e.id ? "4" : e.construction ? "1.5" : "2.5"} strokeDasharray={e.construction ? "9 5" : undefined} data-construction={e.construction || undefined} />
           ))}
           {allPoints.map((id) => {
             const [x, y] = toScreen(position(sketch, id));

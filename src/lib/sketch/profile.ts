@@ -18,6 +18,7 @@ export function sketchProfile(s: Sketch): ProfileResult {
   const open: { from: string; to: string; edge: Edge }[] = [];
 
   for (const e of s.entities) {
+    if (e.construction) continue;
     if (e.type === "circle") {
       const [x, y] = at(e.c);
       loops.push(circleLoop(x, y, e.r));
@@ -49,7 +50,7 @@ export function sketchProfile(s: Sketch): ProfileResult {
     if (c.type !== "tangent") continue;
     const pair = [c.line, c.arc].map((ref) => s.entities.findIndex((e) => e.id === ref));
     const line = s.entities[pair[0]], arc = s.entities[pair[1]];
-    if (line?.type !== "line" || arc?.type !== "arc") continue;
+    if (line?.type !== "line" || arc?.type !== "arc" || line.construction || arc.construction) continue;
     const joint = [root(arc.a), root(arc.b)].find((p) => p === root(line.a) || p === root(line.b));
     if (joint === undefined) continue;
     const away = (from: string, to: Pt): Pt => {

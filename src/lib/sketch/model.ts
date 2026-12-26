@@ -13,11 +13,13 @@ const positive = num.positive();
 const at = z.tuple([num, num]).optional();
 
 const point = z.object({ id, x: num, y: num });
+/** drawn dashed: it guides constraints, dimensions and snapping but is no part of the outline */
+const construction = z.boolean().optional();
 const entity = z.discriminatedUnion("type", [
-  z.object({ id, type: z.literal("line"), a: id, b: id }),
-  z.object({ id, type: z.literal("circle"), c: id, r: positive }),
+  z.object({ id, type: z.literal("line"), a: id, b: id, construction }),
+  z.object({ id, type: z.literal("circle"), c: id, r: positive, construction }),
   /** from point a to point b around c; counter-clockwise when `ccw` */
-  z.object({ id, type: z.literal("arc"), c: id, a: id, b: id, ccw: z.boolean() }),
+  z.object({ id, type: z.literal("arc"), c: id, a: id, b: id, ccw: z.boolean(), construction }),
 ]);
 const constraint = z.discriminatedUnion("type", [
   z.object({ id, type: z.literal("horizontal"), a: id, b: id }),
