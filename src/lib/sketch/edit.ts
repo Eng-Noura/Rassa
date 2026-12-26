@@ -37,7 +37,7 @@ export function pointAt(s: Sketch, at: Pt): { sketch: Sketch; id: string } {
 
 export const pointsOf = (e: SketchEntity): string[] => (e.type === "line" ? [e.a, e.b] : e.type === "circle" ? [e.c] : [e.c, e.a, e.b]);
 const refs = (c: SketchConstraint | SketchDimension): string[] =>
-  "a" in c ? [c.a, c.b] : "first" in c ? [c.first, c.second] : "line" in c ? [c.line, c.arc] : [c.entity];
+  "a" in c ? [c.a, c.b] : "p" in c ? [c.p, c.line] : "first" in c ? [c.first, c.second] : "line" in c ? [c.line, c.arc] : [c.entity];
 
 /** Removes points nothing uses and rules that point at things that are gone. */
 export function prune(s: Sketch): Sketch {
@@ -86,6 +86,36 @@ export function addArc(s: Sketch, centre: Pt, start: Pt, towards: Pt, ccw: boole
 
 export const remove = (s: Sketch, ids: readonly string[]): Sketch =>
   prune({ ...s, entities: s.entities.filter((e) => !ids.includes(e.id) && !pointsOf(e).some((p) => ids.includes(p))), constraints: s.constraints.filter((c) => !ids.includes(c.id)), dimensions: s.dimensions.filter((d) => !ids.includes(d.id)) });
+
+/** The centre of the circle through three points, or null when they are on one line. */
+export function circumcentre(a: Pt, b: Pt, c: Pt): Pt | null {
+  const bx = b[0] - a[0], by = b[1] - a[1], cx = c[0] - a[0], cy = c[1] - a[1];
+  const d = 2 * (bx * cy - by * cx);
+  if (Math.abs(d) <= 1e-9 * Math.max(1, Math.hypot(bx, by) * Math.hypot(cx, cy))) return null;
+  const b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  return [a[0] + (cy * b2 - by * c2) / d, a[1] + (bx * c2 - cx * b2) / d];
+}
+
+export function addCircle3(s: Sketch, a: Pt, b: Pt, c: Pt): Edit {
+  const centre = circumcentre(a, b, c);
+  return centre ? addCircle(s, centre, a) : fail("The three points are on one line.");
+}
+
+/** Start, a point on the arc, end. */
+export function addArc3(s: Sketch, start: Pt, through: Pt, end: Pt): Edit {
+  const centre = circumcentre(start, through, end);
+  if (!centre) return fail("The three points are on one line.");
+  const ccw = (through[0] - start[0]) * (end[1] - start[1]) - (through[1] - start[1]) * (end[0] - start[0]) > 0;
+  return addArc(s, centre, start, end, ccw);
+}
+
+/** The corners of a rectangle on the base p→q that reaches as far as r, at any slope. */
+export function corners3(p: Pt, q: Pt, r: Pt): Pt[] {
+  const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+  const n: Pt = [-(q[1] - p[1]) / len, (q[0] - p[0]) / len];
+  const h = (r[0] - p[0]) * n[0] + (r[1] - p[1]) * n[1];
+  return [p, q, [q[0] + n[0] * h, q[1] + n[1] * h], [p[0] + n[0] * h, p[1] + n[1] * h]];
+}
 
 // ------------------------------------------------------------------------------------------------ constraints
 export function constraintFor(s: Sketch, kind: ConstraintKind, selection: readonly string[]): SketchConstraint | null {
@@ -327,7 +357,14 @@ function transform(s: Sketch, ids: readonly string[], map: (p: Pt) => Pt, copy: 
   const follow = <T extends SketchConstraint | SketchDimension>(c: T): T => ("a" in c && inside(c) ? { ...c, a: at(c.a), b: at(c.b) } : c);
   const before = out.constraints.length + out.dimensions.length;
   const turned = out.constraints.map((c) => follow<SketchConstraint>(c)).map((c): SketchConstraint => (!holds(out, c) && (c.type === "horizontal" || c.type === "vertical") && inside(c) ? { ...c, type: c.type === "horizontal" ? ("vertical" as const) : ("horizontal" as const) } : c));
-  out = { ...out, constraints: turned.filter((c) => holds(out, c)), dimensions: out.dimensions.map(follow).filter((d) => holds(out, d)) };
+  // a quarter turn makes a width a height: the dimension keeps its number and changes its kind
+  const swapped = out.dimensions.map(follow).map((d): SketchDimension => {
+    if ((d.type !== "horizontal" && d.type !== "vertical") || holds(out, d) || !inside(d)) return d;
+    const other = { ...d, type: d.type === "horizontal" ? ("vertical" as const) : ("horizontal" as const), at: undefined };
+    const value = measure(out, other);
+    return Math.abs(Math.abs(value) - Math.abs(d.value)) < 1e-6 ? { ...other, value } : d;
+  });
+  out = { ...out, constraints: turned.filter((c) => holds(out, c)), dimensions: swapped.filter((d) => holds(out, d)) };
   return { ok: true, sketch: prune(out), dropped: before - out.constraints.length - out.dimensions.length };
 }
 
@@ -340,6 +377,10 @@ export function rotate(s: Sketch, ids: readonly string[], centre: Pt, degrees: n
   const [cos, sin] = k === 0 ? [1, 0] : k === 90 ? [0, 1] : k === 180 ? [-1, 0] : k === 270 ? [0, -1] : [Math.cos((k * Math.PI) / 180), Math.sin((k * Math.PI) / 180)];
   return transform(s, ids, ([x, y]) => [centre[0] + (x - centre[0]) * cos - (y - centre[1]) * sin, centre[1] + (x - centre[0]) * sin + (y - centre[1]) * cos], false, false);
 }
+
+/** A copy moved from `from` to `to`; the originals stay. */
+export const copy = (s: Sketch, ids: readonly string[], from: Pt, to: Pt): Edit =>
+  transform(s, ids, (p) => [p[0] + to[0] - from[0], p[1] + to[1] - from[1]], true, false);
 
 /** A mirrored copy about the line through p and q. */
 export function mirror(s: Sketch, ids: readonly string[], p: Pt, q: Pt): Edit {

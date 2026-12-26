@@ -2,7 +2,7 @@
 // The dimensions drawn on the sketch: extension lines, dimension lines and their numbers.
 import * as React from "react";
 import type { Pt } from "@/features/nesting/segmentation/types";
-import { anchor, labelAt, labelText } from "@/lib/sketch/dimension";
+import { anchor, angleSides, foot, labelAt, labelText } from "@/lib/sketch/dimension";
 import { edgeOf, position } from "@/lib/sketch/edit";
 import type { Sketch, SketchDimension } from "@/lib/sketch/model";
 
@@ -31,16 +31,21 @@ function lines(s: Sketch, d: SketchDimension, toScreen: (p: Pt) => Pt): string {
   if (d.type === "angle") {
     const x = toScreen(anchor(s, d));
     const radius = Math.hypot(label[0] - x[0], label[1] - x[1]);
-    // each side of the angle, pointing from the crossing towards the line
-    const [u, v] = [d.first, d.second].map((id) => {
-      const e = edgeOf(s, s.entities.find((q) => q.id === id)!);
-      const a = toScreen(e.a), b = toScreen(e.b);
-      const far = Math.hypot(a[0] - x[0], a[1] - x[1]) > Math.hypot(b[0] - x[0], b[1] - x[1]) ? a : b;
-      return unit(far[0] - x[0], far[1] - x[1]);
-    });
+    // screen y grows downwards
+    const [u, v] = angleSides(s, d).map(([i, j]): Pt => [i, -j]);
     const p: Pt = [x[0] + u[0] * radius, x[1] + u[1] * radius], q: Pt = [x[0] + v[0] * radius, x[1] + v[1] * radius];
     const clockwise = u[0] * v[1] - u[1] * v[0] > 0;
     return `${seg(x, p)}${seg(x, q)}M${p[0]} ${p[1]}A${radius} ${radius} 0 0 ${clockwise ? 1 : 0} ${q[0]} ${q[1]}`;
+  }
+  if (d.type === "pointline") {
+    const from = position(s, d.p), to = foot(s, d.line, from);
+    const a = toScreen(from), b = toScreen(to);
+    // the dimension line slides along the measured line to where the number is
+    const [x, y] = unit(-(b[1] - a[1]), b[0] - a[0]);
+    const slide = (label[0] - a[0]) * x + (label[1] - a[1]) * y;
+    const p: Pt = [a[0] + x * slide, a[1] + y * slide], q: Pt = [b[0] + x * slide, b[1] + y * slide];
+    const along: Pt = [q[0] - p[0], q[1] - p[1]];
+    return seg(a, p) + seg(b, q) + seg(p, q) + arrow(p, [-along[0], -along[1]]) + arrow(q, along) + seg([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], label);
   }
   const a = toScreen(position(s, d.a)), b = toScreen(position(s, d.b));
   // the two ends of the dimension line

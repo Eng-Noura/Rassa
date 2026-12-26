@@ -80,7 +80,7 @@ describe("dimensions", () => {
     for (const [b, c] of [[[1000, 0], [500, 500]], [[1000, 0], [500, -500]]] as [Pt, Pt][]) {
       // second line is drawn towards the shared corner, so its own direction is backwards
       let s = ok(addLine(ok(addLine(emptySketch(), [0, 0], b)), c, [0, 0]));
-      s = add(s, ["l1", "l2"], [300, 100], 30);
+      s = add(s, ["l1", "l2"], [300, c[1] > 0 ? 100 : -100], 30); // the number sits inside the angle
       expect(shownValue(s, s.dimensions[0])).toBe(30);
       const [p, q] = [position(s, "p1"), position(s, "p2")];
       const between = (Math.atan2(p[0] * q[1] - p[1] * q[0], p[0] * q[0] + p[1] * q[1]) * 180) / Math.PI;

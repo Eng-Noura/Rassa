@@ -36,10 +36,14 @@ const dimension = z.discriminatedUnion("type", [
   z.object({ id, type: z.literal("vertical"), a: id, b: id, value: num, at }),
   /** straight distance between two points */
   z.object({ id, type: z.literal("distance"), a: id, b: id, value: positive, at }),
+  /** perpendicular distance from a point to a line (also the gap between two parallel lines) */
+  z.object({ id, type: z.literal("pointline"), p: id, line: id, value: positive, at }),
   z.object({ id, type: z.literal("radius"), entity: id, value: positive, at }),
   z.object({ id, type: z.literal("diameter"), entity: id, value: positive, at }),
   /** signed angle in degrees from line `first` to line `second`, counter-clockwise */
-  z.object({ id, type: z.literal("angle"), first: id, second: id, value: z.number().finite().min(-360).max(360), at }),
+  z.object({ id, type: z.literal("angle"), first: id, second: id, value: z.number().finite().min(-360).max(360),
+    /** the number shown is the angle beside the one at the far ends of the lines (180° − it) */
+    supplement: z.boolean().optional(), at }),
 ]);
 
 export type SketchPoint = z.infer<typeof point>;
@@ -82,6 +86,10 @@ export const SketchSchema = z
           needKind(c.id, c.first, "line", "circle", "arc");
           if (entities.get(c.first) === "line") needKind(c.id, c.second, "line");
           else needKind(c.id, c.second, "circle", "arc");
+          break;
+        case "pointline":
+          needPoints(c.id, c.p);
+          needKind(c.id, c.line, "line");
           break;
         case "tangent":
           needKind(c.id, c.line, "line");

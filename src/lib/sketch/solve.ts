@@ -39,6 +39,11 @@ export function measure(s: Sketch, d: SketchDimension): number {
     case "horizontal": return points.get(d.b)!.x - points.get(d.a)!.x;
     case "vertical": return points.get(d.b)!.y - points.get(d.a)!.y;
     case "distance": return Math.hypot(points.get(d.b)!.x - points.get(d.a)!.x, points.get(d.b)!.y - points.get(d.a)!.y);
+    case "pointline": {
+      const l = entity(d.line) as Extract<Sketch["entities"][number], { type: "line" }>;
+      const a = points.get(l.a)!, u = direction(d.line), p = points.get(d.p)!;
+      return Math.abs(u.x * (p.y - a.y) - u.y * (p.x - a.x)) / Math.hypot(u.x, u.y);
+    }
     case "angle": {
       const u = direction(d.first), v = direction(d.second);
       return (Math.atan2(u.x * v.y - u.y * v.x, u.x * v.x + u.y * v.y) * 180) / Math.PI;

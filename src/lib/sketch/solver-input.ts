@@ -63,6 +63,7 @@ export function toSolverPrimitives(s: Sketch): SolverPrimitive[] {
       case "horizontal": out.push(diff(d.id, d.a, d.b, "x", d.value)); break;
       case "vertical": out.push(diff(d.id, d.a, d.b, "y", d.value)); break;
       case "distance": out.push({ id: d.id, type: "p2p_distance", p1_id: d.a, p2_id: d.b, distance: d.value }); break;
+      case "pointline": out.push({ id: d.id, type: "p2l_distance", p_id: d.p, l_id: d.line, distance: d.value }); break;
       case "angle": out.push({ id: d.id, type: "l2l_angle_ll", l1_id: d.first, l2_id: d.second, angle: (d.value * Math.PI) / 180 }); break;
       case "radius":
       case "diameter": {

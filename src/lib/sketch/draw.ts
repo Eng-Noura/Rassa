@@ -3,7 +3,7 @@
 // from the solver object.
 import type { Pt } from "@/features/nesting/segmentation/types";
 import { dimensionFor, withValue } from "./dimension";
-import { addCircle, addLine, addRectangle, newId, type Edit } from "./edit";
+import { addCircle, addLine, addRectangle, corners3, newId, pointAt, type Edit } from "./edit";
 import type { Sketch, SketchConstraint, SketchDimension } from "./model";
 import { solveSketch, type Gcs } from "./solve";
 
@@ -49,6 +49,23 @@ export function addDrawnRectangle(solver: Gcs, s: Sketch, from: Pt, to: Pt, type
   const outX = from[0] + (to[0] > from[0] ? -gap : gap), outY = from[1] + (to[1] > from[1] ? -gap : gap);
   let out = dimensioned(solver, made.sketch, [bottom.id], [(from[0] + to[0]) / 2, outY], typed[0]);
   out = dimensioned(solver, out, [side.id], [outX, (from[1] + to[1]) / 2], typed[1]);
+  return { ok: true, sketch: out };
+}
+
+/** A rectangle at any slope: it stays a rectangle through perpendicular and parallel rules. */
+export function addDrawnRectangle3(solver: Gcs, s: Sketch, p: Pt, q: Pt, r: Pt): Edit {
+  const corners = corners3(p, q, r);
+  const side = (i: number) => Math.hypot(corners[i + 1][0] - corners[i][0], corners[i + 1][1] - corners[i][1]);
+  if (side(0) <= 1e-3 || side(1) <= 1e-3) return { ok: false, error: "The rectangle has no area." };
+  let out = s;
+  const ids = corners.map((c) => { const made = pointAt(out, c); out = made.sketch; return made.id; });
+  const lines = ids.map((a, i) => {
+    const id = newId(out, "l");
+    out = { ...out, entities: [...out.entities, { id, type: "line", a, b: ids[(i + 1) % 4] }] };
+    return id;
+  });
+  const rules = [["perpendicular", 0, 1], ["parallel", 0, 2], ["parallel", 1, 3]] as const;
+  for (const [type, i, j] of rules) out = ifClean(solver, out, { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type, first: lines[i], second: lines[j] }] });
   return { ok: true, sketch: out };
 }
 
