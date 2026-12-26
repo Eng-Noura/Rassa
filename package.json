@@ -15,7 +15,8 @@
     "db:reset-dev": "node prisma/baseline/reset-dev-db.mjs",
     "db:baseline-existing": "node prisma/baseline/baseline-existing-db.mjs",
     "db:build-baseline": "node prisma/baseline/build-baseline.mjs",
-    "db:check-baseline": "node prisma/baseline/build-baseline.mjs --check"
+    "db:check-baseline": "node prisma/baseline/build-baseline.mjs --check",
+    "test": "vitest run"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.9.0",

@@ -1,8 +1,10 @@
+import { redirect } from "next/navigation";
 import { auth } from "@/server/auth/config";
-import { can } from "@/server/rbac/permissions";
-import { TakeoffShell } from "@/features/takeoff/takeoff-shell";
+import { AppShellServer } from "@/components/layout/app-shell-server";
 
-export default async function TakeoffLayout({ children }: { children: React.ReactNode }) {
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const session = await auth();
-  return <TakeoffShell showPricing={can(session?.user.role, "pricing.view")}>{children}</TakeoffShell>;
+  if (!session?.user) redirect("/login");
+
+  return <AppShellServer user={session.user}>{children}</AppShellServer>;
 }
