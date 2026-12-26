@@ -7,6 +7,16 @@ import { derived, storeGeometry } from "@/lib/geometry/exact-geometry";
 import { SketchSchema } from "@/lib/sketch/model";
 import { sketchProfile } from "@/lib/sketch/profile";
 
+/** The saved sketch of a part, or null when it was not drawn. */
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { res } = await requirePermission("takeoff.edit");
+  if (res) return res;
+  const { id } = await params;
+  const row = await prisma.partGeometry.findUnique({ where: { partId: id }, select: { sketch: true } });
+  const parsed = SketchSchema.safeParse(row?.sketch);
+  return NextResponse.json({ sketch: parsed.success ? parsed.data : null });
+}
+
 /** Stores the editable sketch and its exact shape on a plate. The shape is worked out here, not taken from the client. */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { session, res } = await requirePermission("takeoff.edit");

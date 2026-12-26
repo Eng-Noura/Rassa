@@ -226,7 +226,9 @@ export function AddPartDialog({
   const [drawn, setDrawn] = React.useState(false);
   const [sketched, setSketched] = React.useState<DrawnState | null>(null);
   const onSketch = React.useCallback((sketch: Sketch, solved: Solved | null) => setSketched({ sketch, solved }), []);
-  const canDraw = !editing && tab === "2D";
+  const [saved, setSaved] = React.useState<{ id: string; sketch: Sketch } | null>(null);
+  const initial = editing && saved?.id === editing.id ? saved.sketch : undefined;
+  const canDraw = tab === "2D" && (!editing || !!initial);
   const drawing = canDraw && mode === "draw";
   const [fullScreen, setFullScreen] = React.useState(false);
   const full = drawing && fullScreen;
@@ -247,7 +249,17 @@ export function AddPartDialog({
     setMode("size");
     setDrawn(false);
     setFullScreen(false);
-  }, [open, nextItemNo, tabProp, editing]);
+    setSketched(null);
+    setSaved(null);
+    if (!editing || tab !== "2D") return;
+    // a part that was drawn opens on its drawing
+    let alive = true;
+    fetch(`/api/takeoff/parts/${editing.id}/sketch`)
+      .then(async (r) => (r.ok ? ((await r.json()) as { sketch: Sketch | null }).sketch : Promise.reject()))
+      .then((sketch) => { if (alive && sketch) { setSaved({ id: editing.id, sketch }); setMode("draw"); setDrawn(true); } })
+      .catch(() => { if (alive) toast.error("The saved drawing could not be loaded."); });
+    return () => { alive = false; };
+  }, [open, nextItemNo, tabProp, editing, tab]);
 
   // a typed profile that is in the section library fills in its weight (and paint area)
   function setProfile(value: string) {
@@ -362,7 +374,7 @@ export function AddPartDialog({
             <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
           </div>
         )}
-        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} fullScreen={full} onChange={onSketch} /><AddDrawnPart state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
+        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} fullScreen={full} onChange={onSketch} initial={initial} /><AddDrawnPart state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
         {drawing && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-muted-foreground">A drawing cannot be added as a part yet: saving is the next step.</p>

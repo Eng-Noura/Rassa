@@ -68,6 +68,20 @@ const DRAWING: readonly Tool[] = ["line", "polyline", "rectangle", "circle", "ar
 const MARK: Record<SketchConstraint["type"], string> = { horizontal: "H", vertical: "V", coincident: "C", parallel: "∥", perpendicular: "⊥", equal: "=", tangent: "T", touch: "T", concentric: "◎", collinear: "≡", midpoint: "M", pointon: "•", symmetric: "S", fix: "F" };
 
 interface View { scale: number; x: number; y: number } // screen = (x + wx·scale, y − wy·scale)
+/** The opening view: a saved drawing is centred and fits the canvas. */
+function viewOf(s?: Sketch): View {
+  if (!s?.points.length) return { scale: 0.4, x: 60, y: 300 };
+  const reach = s.entities.flatMap((e) => {
+    if (e.type !== "circle") return [];
+    const c = position(s, e.c);
+    return [[c[0] - e.r, c[1] - e.r], [c[0] + e.r, c[1] + e.r]];
+  });
+  const all = [...s.points.map((p) => [p.x, p.y]), ...reach];
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const scale = Math.min(500 / Math.max(x1 - x0, 1), 280 / Math.max(y1 - y0, 1));
+  return { scale, x: 300 - ((x0 + x1) / 2) * scale, y: 180 + ((y0 + y1) / 2) * scale };
+}
 interface History { past: Sketch[]; now: Sketch; future: Sketch[] }
 
 function distanceTo(e: Edge, p: Pt): number {
@@ -90,9 +104,9 @@ const marker = (kind: Snap["kind"], [x, y]: Pt): string => {
   return `M${x - 3} ${y}a3 3 0 1 0 6 0a3 3 0 1 0 -6 0`;
 };
 
-export function ManualDrawing({ active, fullScreen, onChange }: { active: boolean; fullScreen: boolean; onChange?: (sketch: Sketch, solved: Solved | null) => void }) {
+export function ManualDrawing({ active, fullScreen, onChange, initial }: { initial?: Sketch; active: boolean; fullScreen: boolean; onChange?: (sketch: Sketch, solved: Solved | null) => void }) {
   const { solver, failed } = useSolver();
-  const [history, setHistory] = React.useState<History>({ past: [], now: emptySketch(), future: [] });
+  const [history, setHistory] = React.useState<History>({ past: [], now: initial ?? emptySketch(), future: [] });
   const [tool, setTool] = React.useState<Tool>("select");
   const [clicks, setClicks] = React.useState<Pt[]>([]);
   const [snapped, setSnapped] = React.useState<Snap | null>(null);
@@ -103,7 +117,7 @@ export function ManualDrawing({ active, fullScreen, onChange }: { active: boolea
   const [drag, setDrag] = React.useState<Drag | null>(null);
   const [typed, setTyped] = React.useState<string | null>(null);
   const [radius, setRadius] = React.useState("50");
-  const [view, setView] = React.useState<View>({ scale: 0.4, x: 60, y: 300 });
+  const [view, setView] = React.useState<View>(() => viewOf(initial));
   const [size, setSize] = React.useState({ w: 600, h: 360 });
   const box = React.useRef<HTMLDivElement>(null);
   const lastSize = React.useRef({ w: 600, h: 360 });
