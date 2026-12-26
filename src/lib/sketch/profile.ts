@@ -5,7 +5,7 @@ import { circleLoop, loopArea, normalizeRegion, reverseLoop } from "@/features/n
 import type { Edge, Loop, Pt, Region } from "@/features/nesting/segmentation/types";
 import { ORIGIN, coincidentRoots, type Sketch } from "./model";
 
-export type ProfileResult = { ok: true; region: Region } | { ok: false; problems: string[] };
+export type ProfileResult = { ok: true; region: Region } | { ok: false; problems: string[]; openPoints?: string[] };
 
 const TAU = Math.PI * 2;
 
@@ -38,7 +38,9 @@ export function sketchProfile(s: Sketch): ProfileResult {
 
   const ends = new Map<string, number[]>();
   open.forEach((o, i) => [o.from, o.to].forEach((p) => ends.set(p, [...(ends.get(p) ?? []), i])));
+  const openPoints: string[] = [];
   for (const [p, used] of ends) {
+    if (used.length !== 2) openPoints.push(p);
     if (used.length === 1) problems.push(`the profile is open at point ${p}`);
     else if (used.length > 2) problems.push(`more than two edges meet at point ${p}`);
   }
@@ -61,7 +63,7 @@ export function sketchProfile(s: Sketch): ProfileResult {
     const v = away(joint, [p[0] - turn * (p[1] - centre[1]), p[1] + turn * (p[0] - centre[0])]);
     if (u[0] * v[0] + u[1] * v[1] > -0.999999) problems.push(`${c.id}: the line and the arc do not run smoothly into each other`);
   }
-  if (problems.length) return { ok: false, problems };
+  if (problems.length) return { ok: false, problems, openPoints };
 
   const done = new Set<number>();
   for (let start = 0; start < open.length; start++) {

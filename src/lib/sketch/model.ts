@@ -9,6 +9,8 @@ export const ORIGIN = "origin";
 const id = z.string().min(1).max(40).regex(/^[A-Za-z0-9_-]+$/);
 const num = z.number().finite().min(-1_000_000).max(1_000_000);
 const positive = num.positive();
+/** where the dimension's text sits, from its own anchor (mm); it has no effect on the geometry */
+const at = z.tuple([num, num]).optional();
 
 const point = z.object({ id, x: num, y: num });
 const entity = z.discriminatedUnion("type", [
@@ -30,14 +32,14 @@ const constraint = z.discriminatedUnion("type", [
 ]);
 const dimension = z.discriminatedUnion("type", [
   /** signed: b.x − a.x (horizontal) or b.y − a.y (vertical), so editing a value never mirrors the shape */
-  z.object({ id, type: z.literal("horizontal"), a: id, b: id, value: num }),
-  z.object({ id, type: z.literal("vertical"), a: id, b: id, value: num }),
+  z.object({ id, type: z.literal("horizontal"), a: id, b: id, value: num, at }),
+  z.object({ id, type: z.literal("vertical"), a: id, b: id, value: num, at }),
   /** straight distance between two points */
-  z.object({ id, type: z.literal("distance"), a: id, b: id, value: positive }),
-  z.object({ id, type: z.literal("radius"), entity: id, value: positive }),
-  z.object({ id, type: z.literal("diameter"), entity: id, value: positive }),
+  z.object({ id, type: z.literal("distance"), a: id, b: id, value: positive, at }),
+  z.object({ id, type: z.literal("radius"), entity: id, value: positive, at }),
+  z.object({ id, type: z.literal("diameter"), entity: id, value: positive, at }),
   /** signed angle in degrees from line `first` to line `second`, counter-clockwise */
-  z.object({ id, type: z.literal("angle"), first: id, second: id, value: z.number().finite().min(-360).max(360) }),
+  z.object({ id, type: z.literal("angle"), first: id, second: id, value: z.number().finite().min(-360).max(360), at }),
 ]);
 
 export type SketchPoint = z.infer<typeof point>;

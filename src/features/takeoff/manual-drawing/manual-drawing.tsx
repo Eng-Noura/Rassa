@@ -1,16 +1,19 @@
 "use client";
-// The Manual Drawing tab: sketch canvas, drawing tools and constraints. All geometry work is in lib/sketch.
+// The Manual Drawing tab: sketch canvas, drawing tools, constraints and dimensions. All geometry work is in lib/sketch.
 import * as React from "react";
-import { FlipHorizontal2, Circle as CircleIcon, Magnet, Maximize, Minus, MousePointer2, Move, Redo2, RotateCw, Scissors, Spline, Square, Trash2, Undo2, Waypoints, ZoomIn, ZoomOut } from "lucide-react";
+import { Check, FlipHorizontal2, Circle as CircleIcon, Magnet, Maximize, Minus, MousePointer2, Move, Redo2, RotateCw, Ruler, Scissors, Spline, Square, Trash2, Undo2, Waypoints, X, ZoomIn, ZoomOut } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { loopBBox } from "@/features/nesting/segmentation/geometry";
 import type { Edge, Pt } from "@/features/nesting/segmentation/types";
+import { dimensionFor, labelAt, shownValue, withValue } from "@/lib/sketch/dimension";
 import { addArc, addCircle, addConstraint, addLine, addRectangle, chamfer, constraintFor, edgeOf, fillet, mirror, move, position, remove, rotate, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
-import { ORIGIN, emptySketch, type Sketch, type SketchConstraint } from "@/lib/sketch/model";
+import { ORIGIN, emptySketch, type Sketch, type SketchConstraint, type SketchDimension } from "@/lib/sketch/model";
 import { solveSketch } from "@/lib/sketch/solve";
+import { DimensionLayer } from "./dimension-layer";
+import { SketchPanel } from "./sketch-panel";
 import { useSolver } from "./use-solver";
 
-type Tool = "select" | "line" | "polyline" | "rectangle" | "circle" | "arc" | "fillet" | "chamfer" | "trim" | "move" | "rotate" | "mirror";
+type Tool = "select" | "line" | "polyline" | "rectangle" | "circle" | "arc" | "fillet" | "chamfer" | "trim" | "move" | "rotate" | "mirror" | "dimension";
 
 const icon = "h-4 w-4";
 const TOOLS: [Tool, string, React.ReactNode, string][] = [
@@ -26,6 +29,7 @@ const TOOLS: [Tool, string, React.ReactNode, string][] = [
   ["move", "Move", <Move key="m" className={icon} />, "Select shapes first, then click a base point and a target point."],
   ["rotate", "Rotate", <RotateCw key="o" className={icon} />, "Select shapes first, set the angle, then click the centre of rotation."],
   ["mirror", "Mirror", <FlipHorizontal2 key="i" className={icon} />, "Select shapes first, then click two points of the mirror axis."],
+  ["dimension", "Dimension", <Ruler key="d" className={icon} />, "Click a line, circle or arc (or two points, or two lines), then click where the number goes."],
 ];
 const CONSTRAINTS: [ConstraintKind, string][] = [
   ["horizontal", "Horizontal"], ["vertical", "Vertical"], ["coincident", "Coincident"], ["parallel", "Parallel"], ["perpendicular", "Perpendicular"], ["equal", "Equal"],
@@ -47,7 +51,7 @@ function distanceTo(e: Edge, p: Pt): number {
   return turn <= Math.abs(sweep) ? Math.abs(Math.hypot(p[0] - c[0], p[1] - c[1]) - r) : ends;
 }
 
-export function ManualDrawing({ active }: { active: boolean }) {
+export function ManualDrawing({ active, fullScreen }: { active: boolean; fullScreen: boolean }) {
   const { solver, failed } = useSolver();
   const [history, setHistory] = React.useState<History>({ past: [], now: emptySketch(), future: [] });
   const [tool, setTool] = React.useState<Tool>("rectangle");
@@ -61,12 +65,19 @@ export function ManualDrawing({ active }: { active: boolean }) {
   const [view, setView] = React.useState<View>({ scale: 0.4, x: 60, y: 300 });
   const [size, setSize] = React.useState({ w: 600, h: 360 });
   const box = React.useRef<HTMLDivElement>(null);
+  const lastSize = React.useRef({ w: 600, h: 360 });
   const pan = React.useRef<{ x: number; y: number } | null>(null);
   // how far the cursor has gone round since the arc's start: its sign is the arc's direction
   const [turn, setTurn] = React.useState({ last: 0, total: 0 });
+  // Dimension tool: what has been picked, and the number being typed
+  const [picks, setPicks] = React.useState<string[]>([]);
+  const [editor, setEditor] = React.useState<{ dimension: SketchDimension; isNew: boolean; text: string } | null>(null);
   const sketch = history.now;
+  const solved = React.useMemo(() => (solver ? solveSketch(solver, sketch) : null), [solver, sketch]);
+  const bad = new Set(solved ? [...solved.report.conflicting, ...solved.report.redundant] : []);
+  const openPoints = solved && !solved.profile.ok ? (solved.profile.openPoints ?? []) : [];
 
-  const reset = () => { setClicks([]); setMessage(""); };
+  const reset = () => { setClicks([]); setPicks([]); setEditor(null); setMessage(""); };
   const pick = (t: Tool) => { setTool(t); reset(); };
 
   /** Solves, records one undo step and says what is wrong, if anything. */
@@ -76,22 +87,62 @@ export function ManualDrawing({ active }: { active: boolean }) {
     if (solver) {
       const solved = solveSketch(solver, next);
       out = solved.sketch;
-      if (solved.report.conflicting.length) text = "These constraints contradict each other. Undo, or delete one of them.";
-      else if (solved.report.redundant.length) text = "A constraint repeats what is already fixed. Undo, or delete it.";
+      if (solved.report.conflicting.length) text = "Some constraints or dimensions contradict each other. Undo, or delete one of the red ones.";
+      else if (solved.report.redundant.length) text = "A constraint or dimension repeats what is already fixed. Undo, or delete the red one.";
       else if (!solved.report.solved) text = "The solver could not satisfy the constraints. Undo the last change.";
     }
     setHistory((h) => ({ past: [...h.past.slice(-99), h.now], now: out, future: [] }));
     setMessage(text);
     setSelection([]);
+    setPicks([]);
+    setEditor(null);
   };
   const apply = (edit: Edit) => {
     if (!edit.ok) { setMessage(edit.error); return false; }
-    commit(edit.sketch, edit.dropped ? `${edit.dropped} constraint(s) no longer fit and were removed.` : "");
+    commit(edit.sketch, edit.dropped ? `${edit.dropped} constraint(s) or dimension(s) no longer fit and were removed.` : "");
     return true;
   };
   const undo = () => { reset(); setSelection([]); setHistory((h) => (h.past.length ? { past: h.past.slice(0, -1), now: h.past[h.past.length - 1], future: [h.now, ...h.future] } : h)); };
   const redo = () => { reset(); setSelection([]); setHistory((h) => (h.future.length ? { past: [...h.past, h.now], now: h.future[0], future: h.future.slice(1) } : h)); };
   const erase = () => { if (selection.length) commit(remove(sketch, selection)); };
+
+  // ---------------------------------------------------------------- dimensions
+  const openEditor = (d: SketchDimension, isNew = false) => {
+    setMessage("");
+    setPicks([]);
+    setEditor({ dimension: d, isNew, text: String(shownValue(sketch, d)) });
+  };
+  const acceptValue = () => {
+    if (!editor) return;
+    const set = withValue(sketch, editor.dimension, Number(editor.text));
+    if (!set.ok) return setMessage(set.error);
+    const d = set.dimension;
+    commit({ ...sketch, dimensions: editor.isNew ? [...sketch.dimensions, d] : sketch.dimensions.map((o) => (o.id === d.id ? d : o)) });
+  };
+  /** One click of the Dimension tool: pick what is measured, then where its number goes. */
+  const dimensionClick = (p: Pt) => {
+    const point = nearPoint(p), hit = point ?? nearEntity(p);
+    const kind = (id: string) => sketch.entities.find((e) => e.id === id)?.type ?? "point";
+    setMessage("");
+    if (!picks.length) return hit ? setPicks([hit]) : setMessage("Click a line, circle, arc or point.");
+    if (picks.length === 1) {
+      if (kind(picks[0]) === "point") {
+        return point && point !== picks[0] ? setPicks([picks[0], point]) : setMessage("Click the second point.");
+      }
+      if (kind(picks[0]) === "line" && hit && hit !== picks[0] && kind(hit) === "line") return setPicks([picks[0], hit]);
+    }
+    const made = dimensionFor(sketch, picks, p);
+    if (!made.ok) { setPicks([]); return setMessage(made.error); }
+    openEditor(made.dimension, true);
+  };
+  const pressDimension = (e: React.PointerEvent, d: SketchDimension) => {
+    // while something is picked, the click places the new number, even on top of another one
+    if (e.button !== 0 || picks.length || (tool !== "select" && tool !== "dimension")) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (tool === "dimension") openEditor(d);
+    else toggle(d.id);
+  };
 
   // ---------------------------------------------------------------- view
   const toScreen = (p: Pt): Pt => [view.x + p[0] * view.scale, view.y - p[1] * view.scale];
@@ -102,7 +153,10 @@ export function ManualDrawing({ active }: { active: boolean }) {
       return { scale, x: x - (x - v.x) * k, y: y - (y - v.y) * k };
     });
   const fit = () => {
-    const boxes = sketch.entities.map((e) => loopBBox([edgeOf(sketch, e)]));
+    const boxes = [
+      ...sketch.entities.map((e) => loopBBox([edgeOf(sketch, e)])),
+      ...sketch.dimensions.map((d) => { const [x, y] = labelAt(sketch, d); return [x, y, x, y]; }),
+    ];
     const [x0, y0, x1, y1] = boxes.length
       ? [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))]
       : [0, 0, 1000, 500];
@@ -113,7 +167,14 @@ export function ManualDrawing({ active }: { active: boolean }) {
   React.useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const watch = new ResizeObserver(() => el.clientWidth && setSize({ w: el.clientWidth, h: el.clientHeight }));
+    // a bigger or smaller canvas keeps the same spot of the drawing in its middle
+    const watch = new ResizeObserver(() => {
+      const w = el.clientWidth, h = el.clientHeight, before = lastSize.current;
+      if (!w) return;
+      lastSize.current = { w, h };
+      setSize({ w, h });
+      setView((v) => ({ ...v, x: v.x + (w - before.w) / 2, y: v.y + (h - before.h) / 2 }));
+    });
     watch.observe(el);
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -171,9 +232,13 @@ export function ManualDrawing({ active }: { active: boolean }) {
   const toggle = (id: string | null) => setSelection((s) => (id === null ? [] : s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
   const down = (e: React.PointerEvent<SVGSVGElement>) => {
+    // the canvas must not take the focus away from a value box that this click opens
+    e.preventDefault();
     if (e.button !== 0) { pan.current = { x: e.clientX, y: e.clientY }; e.currentTarget.setPointerCapture(e.pointerId); return; }
     const raw = local(e);
     if (!solver) return;
+    if (editor) return reset();
+    if (tool === "dimension") return dimensionClick(raw);
     if (tool === "select") return toggle(nearPoint(raw) ?? nearEntity(raw));
     if (tool === "fillet" || tool === "chamfer") {
       const hit = nearPoint(raw);
@@ -271,23 +336,35 @@ export function ManualDrawing({ active }: { active: boolean }) {
   const origin = toScreen([0, 0]);
   const gridPx = step * view.scale;
   const stacked = new Map<string, number>();
+  const editorAt = editor ? toScreen(labelAt(sketch, editor.dimension)) : null;
+  const marked = [...selection, ...picks];
   const hint = TOOLS.find((t) => t[0] === tool)![3];
   const btn = "flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent";
   const on = "border-primary bg-primary text-primary-foreground hover:bg-primary";
 
+  // wide screens: tools on the left, canvas in the middle, status on the right (the design); narrow ones stack them
+  const tile = "flex flex-col items-center justify-center gap-1 rounded-md border border-border px-1 py-2 text-[11px] hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent";
+  const heading = "text-xs font-semibold";
+
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-1" role="toolbar" aria-label="Sketch tools">
-        {TOOLS.map(([k, label, ic]) => (
-          <button key={k} type="button" className={`${btn} ${tool === k ? on : ""}`} aria-pressed={tool === k} onClick={() => pick(k)}>{ic}{label}</button>
-        ))}
+    <div className="grid min-w-0 gap-3 lg:grid-cols-[13rem_minmax(0,1fr)_15rem]">
+      <div className="space-y-2">
+        <h3 className={heading}>Sketch Tools</h3>
+        <div className="grid grid-cols-4 gap-1 sm:grid-cols-7 lg:grid-cols-3" role="toolbar" aria-label="Sketch tools">
+          {TOOLS.map(([k, label, ic]) => (
+            <button key={k} type="button" className={`${tile} ${tool === k ? on : ""}`} aria-pressed={tool === k} onClick={() => pick(k)}>{ic}{label}</button>
+          ))}
+        </div>
+        <h3 className={heading}>Constraints</h3>
+        <div className="flex flex-wrap gap-1 lg:grid lg:grid-cols-2" role="toolbar" aria-label="Constraints">
+          {CONSTRAINTS.map(([k, label]) => (
+            <button key={k} type="button" className={btn} disabled={!constraintFor(sketch, k, selection)} onClick={() => apply(addConstraint(sketch, k, selection))}>{label}</button>
+          ))}
+          <button type="button" className={btn} disabled={!selection.length} onClick={erase}><Trash2 className={icon} />Delete</button>
+        </div>
       </div>
-      <div className="flex flex-wrap gap-1" role="toolbar" aria-label="Constraints">
-        {CONSTRAINTS.map(([k, label]) => (
-          <button key={k} type="button" className={btn} disabled={!constraintFor(sketch, k, selection)} onClick={() => apply(addConstraint(sketch, k, selection))}>{label}</button>
-        ))}
-        <button type="button" className={btn} disabled={!selection.length} onClick={erase}><Trash2 className={icon} />Delete</button>
-      </div>
+
+      <div className="min-w-0 space-y-2">
       <div className="flex flex-wrap items-center gap-1">
         <button type="button" className={btn} disabled={!history.past.length} onClick={undo} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 className={icon} /></button>
         <button type="button" className={btn} disabled={!history.future.length} onClick={redo} aria-label="Redo" title="Redo (Ctrl+Y)"><Redo2 className={icon} /></button>
@@ -304,7 +381,7 @@ export function ManualDrawing({ active }: { active: boolean }) {
         )}
       </div>
 
-      <div ref={box} className="relative h-[22rem] touch-none select-none overflow-hidden rounded-lg border border-[#2f6fd0] bg-[#0b1a33]">
+      <div ref={box} className={`relative min-h-[22rem] touch-none select-none overflow-hidden rounded-lg border border-[#2f6fd0] bg-[#0b1a33] ${fullScreen ? "h-[calc(100dvh-17rem)]" : "h-[min(54vh,40rem)]"}`}>
         <svg
           width="100%" height="100%" role="application" aria-label="Sketch canvas" className="cursor-crosshair"
           onPointerDown={down} onPointerMove={moveTo} onPointerUp={() => { pan.current = null; }} onPointerLeave={() => setCursor(null)} onContextMenu={(e) => e.preventDefault()}
@@ -318,11 +395,12 @@ export function ManualDrawing({ active }: { active: boolean }) {
           <line x1="0" x2="100%" y1={origin[1]} y2={origin[1]} stroke="#7f3b4a" />
           <line y1="0" y2="100%" x1={origin[0]} x2={origin[0]} stroke="#3d7a52" />
           {sketch.entities.map((e) => (
-            <path key={e.id} d={pathOf(edgeOf(sketch, e))} fill="none" stroke={selection.includes(e.id) ? "#ff9f1c" : "#4ea1ff"} strokeWidth="2.5" />
+            <path key={e.id} d={pathOf(edgeOf(sketch, e))} fill="none" stroke={marked.includes(e.id) ? "#ff9f1c" : "#4ea1ff"} strokeWidth="2.5" />
           ))}
           {allPoints.map((id) => {
             const [x, y] = toScreen(position(sketch, id));
-            return <rect key={id} x={x - 3.5} y={y - 3.5} width="7" height="7" fill={selection.includes(id) ? "#ff9f1c" : id === ORIGIN ? "#fff" : "#0b1a33"} stroke={selection.includes(id) ? "#ff9f1c" : "#9cc8ff"} />;
+            const open = openPoints.includes(id);
+            return <rect key={id} x={x - 3.5} y={y - 3.5} width="7" height="7" fill={marked.includes(id) ? "#ff9f1c" : open ? "#f87171" : id === ORIGIN ? "#fff" : "#0b1a33"} stroke={marked.includes(id) ? "#ff9f1c" : open ? "#f87171" : "#9cc8ff"} />;
           })}
           {sketch.constraints.map((c) => {
             const [x, y] = toScreen(markAt(c));
@@ -330,17 +408,36 @@ export function ManualDrawing({ active }: { active: boolean }) {
             stacked.set(key, n + 1);
             return (
               <g key={c.id} transform={`translate(${x + 7 + n * 14} ${y - 17})`} className="cursor-pointer" onPointerDown={(e) => { if (tool === "select" && e.button === 0) { e.stopPropagation(); toggle(c.id); } }}>
-                <rect width="12" height="12" rx="2" fill={selection.includes(c.id) ? "#ff9f1c" : "#14532d"} />
+                <rect width="12" height="12" rx="2" fill={selection.includes(c.id) ? "#ff9f1c" : bad.has(c.id) ? "#b91c1c" : "#14532d"} />
                 <text x="6" y="9.5" textAnchor="middle" fontSize="9" fill="#dcfce7">{MARK[c.type]}</text>
               </g>
             );
           })}
+          <DimensionLayer sketch={sketch} toScreen={toScreen} selected={selection} bad={bad} onPress={pressDimension} onEdit={(d) => { if (tool === "select") openEditor(d); }} />
           <path d={preview()} fill="none" stroke="#ff9f1c" strokeDasharray="5 4" />
-          {cursor && tool !== "select" && tool !== "trim" && <circle cx={toScreen(cursor)[0]} cy={toScreen(cursor)[1]} r="3" fill="#ff9f1c" />}
+          {cursor && tool !== "select" && tool !== "trim" && tool !== "dimension" && <circle cx={toScreen(cursor)[0]} cy={toScreen(cursor)[1]} r="3" fill="#ff9f1c" />}
         </svg>
         <div className="pointer-events-none absolute bottom-1 right-2 text-[11px] tabular-nums text-[#9cc8ff]">
           {cursor ? `X ${Math.round(cursor[0] * 1000) / 1000}   Y ${Math.round(cursor[1] * 1000) / 1000} mm` : ""}
         </div>
+        {editor && editorAt && (
+          <div
+            className="absolute flex items-center gap-1 rounded-md border border-[#2f6fd0] bg-card p-1 shadow-lg"
+            style={{ left: Math.min(Math.max(editorAt[0] - 70, 4), size.w - 172), top: Math.min(Math.max(editorAt[1] - 18, 4), size.h - 40) }}
+          >
+            <Input
+              autoFocus aria-label="Dimension value" className="h-7 w-24" type="number" min={0} step="any" value={editor.text}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setEditor({ ...editor, text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); acceptValue(); }
+                else if (e.key === "Escape") reset();
+              }}
+            />
+            <button type="button" className={btn} onClick={acceptValue} aria-label="Accept value"><Check className={icon} /></button>
+            <button type="button" className={btn} onClick={reset} aria-label="Cancel value"><X className={icon} /></button>
+          </div>
+        )}
         {!solver && (
           <div className="absolute left-2 top-2 rounded bg-black/60 px-2 py-1 text-xs text-white" role="status">
             {failed ? "The constraint solver could not be loaded. Close the window and open it again." : "Loading the constraint solver…"}
@@ -351,6 +448,8 @@ export function ManualDrawing({ active }: { active: boolean }) {
       <p className={`min-h-8 text-xs ${message ? "font-medium text-amber-700 dark:text-amber-300" : "text-muted-foreground"}`} role={message ? "alert" : undefined}>
         {message || `${hint} Drag with the right or middle button to pan; scroll to zoom.`}
       </p>
+      </div>
+      <SketchPanel sketch={sketch} solved={solved} />
     </div>
   );
 }

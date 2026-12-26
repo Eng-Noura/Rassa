@@ -3,8 +3,9 @@
 // size in mm, see it drawn), plus every field the old "Add Item" form had (Item No., Side, Paint, Pos. no., Remark, the area
 // formula, cut-outs and the equation preview). The Item No. is automatic (next free number; an edited part keeps its own). The same window also edits a part. 1D (section / pipe) and Accessories use the same window with their own fields.
 import * as React from "react";
-import { Circle as CircleIcon, Loader2, Lock, Pencil, Plus, Sigma, Square, Triangle as TriangleIcon } from "lucide-react";
+import { Circle as CircleIcon, Loader2, Lock, Maximize2, Minimize2, Pencil, Plus, Sigma, Square, Triangle as TriangleIcon } from "lucide-react";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -222,6 +223,8 @@ export function AddPartDialog({
   const [drawn, setDrawn] = React.useState(false);
   const canDraw = !editing && tab === "2D";
   const drawing = canDraw && mode === "draw";
+  const [fullScreen, setFullScreen] = React.useState(false);
+  const full = drawing && fullScreen;
   const set = <K extends keyof F>(k: K, v: F[K]) => setF((p) => ({ ...p, [k]: v }));
 
   React.useEffect(() => {
@@ -238,6 +241,7 @@ export function AddPartDialog({
     setFormulaUnlocked(false);
     setMode("size");
     setDrawn(false);
+    setFullScreen(false);
   }, [open, nextItemNo, tabProp, editing]);
 
   // a typed profile that is in the section library fills in its weight (and paint area)
@@ -324,30 +328,41 @@ export function AddPartDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[92vh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto p-4 sm:p-6"
+        // the drawing tab needs room: a wide window, or the whole screen
+        className={cn(
+          "w-[calc(100vw-1rem)] overflow-y-auto p-4 sm:p-6",
+          full ? "h-[100dvh] max-h-none w-screen max-w-none content-start gap-3 rounded-none sm:p-4" : drawing ? "max-h-[95vh] max-w-[84rem]" : "max-h-[92vh] max-w-2xl",
+        )}
         // Esc cancels the current drawing tool, and a stray click outside must not throw a drawing away
         onEscapeKeyDown={(e) => { if (drawing) e.preventDefault(); }}
         onInteractOutside={(e) => { if (drawn) e.preventDefault(); }}
       >
-        <DialogHeader>
+        {drawing && (
+          <button
+            type="button" onClick={() => setFullScreen((v) => !v)} aria-pressed={full}
+            className="absolute right-12 top-3 flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
+          >
+            {full ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            {full ? "Exit full screen" : "Full screen"}
+          </button>
+        )}
+        <DialogHeader className={drawing ? "pr-40" : undefined}>
           <DialogTitle>{drawing ? "Add part by drawing" : title}</DialogTitle>
-          <DialogDescription>{drawing ? "Draw the outline and the holes, then constrain them (mm)." : desc}</DialogDescription>
+          <DialogDescription>{drawing ? "Draw the outline and the holes, then constrain and dimension them (mm)." : desc}</DialogDescription>
         </DialogHeader>
 
         {canDraw && (
-          <div className="grid grid-cols-2 gap-2" role="tablist">
+          <div className={cn("grid grid-cols-2 gap-2", drawing && "max-w-md")} role="tablist">
             <Button type="button" role="tab" aria-selected={!drawing} variant={drawing ? "outline" : "default"} onClick={() => setMode("size")}>By Dimensions</Button>
             <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
           </div>
         )}
-        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} /></div>}
+        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} fullScreen={full} /></div>}
         {drawing && (
-          <>
-            <p className="text-xs text-muted-foreground">A drawing cannot be added as a part yet: dimensions and saving are the next steps.</p>
-            <DialogFooter>
-              <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
-            </DialogFooter>
-          </>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">A drawing cannot be added as a part yet: saving is the next step.</p>
+            <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
+          </div>
         )}
         {!drawing && (<>
         {tab === "2D" && f.shape === "Custom" && (

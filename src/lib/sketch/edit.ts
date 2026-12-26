@@ -1,6 +1,7 @@
 // The drawing tools as pure functions: each takes a sketch and returns a new one (or a message why it cannot).
 import { TOL, meet } from "@/lib/geometry/exact-geometry";
 import type { Edge, Pt } from "@/features/nesting/segmentation/types";
+import { measure } from "./solve";
 import { ORIGIN, coincidentRoots, type Sketch, type SketchConstraint, type SketchDimension, type SketchEntity } from "./model";
 
 export type Edit = { ok: true; sketch: Sketch; dropped?: number } | { ok: false; error: string };
@@ -84,7 +85,7 @@ export function addArc(s: Sketch, centre: Pt, start: Pt, towards: Pt, ccw: boole
 }
 
 export const remove = (s: Sketch, ids: readonly string[]): Sketch =>
-  prune({ ...s, entities: s.entities.filter((e) => !ids.includes(e.id) && !pointsOf(e).some((p) => ids.includes(p))), constraints: s.constraints.filter((c) => !ids.includes(c.id)) });
+  prune({ ...s, entities: s.entities.filter((e) => !ids.includes(e.id) && !pointsOf(e).some((p) => ids.includes(p))), constraints: s.constraints.filter((c) => !ids.includes(c.id)), dimensions: s.dimensions.filter((d) => !ids.includes(d.id)) });
 
 // ------------------------------------------------------------------------------------------------ constraints
 export function constraintFor(s: Sketch, kind: ConstraintKind, selection: readonly string[]): SketchConstraint | null {
@@ -121,12 +122,12 @@ function holds(s: Sketch, c: SketchConstraint | SketchDimension): boolean {
     return [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
   };
   const near = (v: number) => Math.abs(v) < 1e-6;
+  if ("value" in c) return near(measure(s, c) - c.value);
   switch (c.type) {
-    case "horizontal": return "value" in c ? near(position(s, c.b)[0] - position(s, c.a)[0] - c.value) : near(position(s, c.a)[1] - position(s, c.b)[1]);
-    case "vertical": return "value" in c ? near(position(s, c.b)[1] - position(s, c.a)[1] - c.value) : near(position(s, c.a)[0] - position(s, c.b)[0]);
+    case "horizontal": return near(position(s, c.a)[1] - position(s, c.b)[1]);
+    case "vertical": return near(position(s, c.a)[0] - position(s, c.b)[0]);
     case "parallel": { const u = dir(c.first), v = dir(c.second); return near(u[0] * v[1] - u[1] * v[0]); }
     case "perpendicular": { const u = dir(c.first), v = dir(c.second); return near(u[0] * v[0] + u[1] * v[1]); }
-    case "distance": return near(Math.hypot(position(s, c.b)[0] - position(s, c.a)[0], position(s, c.b)[1] - position(s, c.a)[1]) - c.value);
     default: return true;
   }
 }
@@ -187,6 +188,7 @@ export function fillet(s: Sketch, pointId: string, radius: number): Edit {
   // arriving along line 1 (direction −u) and leaving along line 2 (direction v) turns this way
   out = { ...out, entities: [...out.entities, { id: arc, type: "arc", c: centre.id, a: cut.ends[0], b: cut.ends[1], ccw: -u[0] * v[1] + u[1] * v[0] > 0 }] };
   for (const side of found.sides) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: "tangent", line: side.line.id, arc }] };
+  out = { ...out, dimensions: [...out.dimensions, { id: newId(out, "d"), type: "radius", entity: arc, value: radius }] };
   return { ok: true, sketch: prune(out), dropped: cut.dropped };
 }
 
@@ -266,7 +268,16 @@ export function trim(s: Sketch, entityId: string, click: Pt): Edit {
     out = { ...out, entities: [...out.entities, piece] };
     for (const c of own) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: c.type as "horizontal" | "vertical", a: a.id, b: b.id }] };
   });
-  return { ok: true, sketch: prune(out) };
+  const root = coincidentRoots(out);
+  const joined = (c: SketchConstraint) => {
+    if (c.type !== "tangent") return true;
+    const line = out.entities.find((x) => x.id === c.line), arc = out.entities.find((x) => x.id === c.arc);
+    return line?.type === "line" && arc?.type === "arc" && [arc.a, arc.b].some((p) => root(p) === root(line.a) || root(p) === root(line.b));
+  };
+  out = prune({ ...out, constraints: out.constraints.filter(joined) });
+  // H/V rules that moved onto the pieces are not losses
+  const lost = (before: { id: string }[], after: { id: string }[]) => before.filter((c) => !own.includes(c as SketchConstraint) && !after.some((x) => x.id === c.id)).length;
+  return { ok: true, sketch: out, dropped: lost(s.constraints, out.constraints) + lost(s.dimensions, out.dimensions) };
 }
 
 // ------------------------------------------------------------------------------------------------ move, rotate, mirror
@@ -306,6 +317,10 @@ function transform(s: Sketch, ids: readonly string[], map: (p: Pt) => Pt, copy: 
       const id = newId(out, "k");
       const twin: SketchConstraint = "a" in c ? { ...c, id, a: at(c.a), b: at(c.b) } : "first" in c ? { ...c, id, first: entityNames.get(c.first)!, second: entityNames.get(c.second)! } : { ...c, id, line: entityNames.get(c.line)!, arc: entityNames.get(c.arc)! };
       if (holds(out, twin)) out = { ...out, constraints: [...out.constraints, twin] };
+    }
+    for (const d of s.dimensions) {
+      if ((d.type !== "radius" && d.type !== "diameter") || !entityNames.has(d.entity)) continue;
+      out = { ...out, dimensions: [...out.dimensions, { ...d, id: newId(out, "d"), entity: entityNames.get(d.entity)!, at: undefined }] };
     }
     return { ok: true, sketch: out };
   }
