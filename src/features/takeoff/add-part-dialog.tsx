@@ -168,6 +168,8 @@ function build(f: F, tab: Tab): Built {
       const have = (r.body.geometry.cutoffFormula as string | null) || "";
       r.body.geometry = { ...r.body.geometry, cutoffFormula: [have, cutRaw].filter(Boolean).join("+") };
     }
+    // said out loud, so that an edit from a circle / arc / ... of the same size does not keep the old outline
+    if (f.shape === "Rectangle") r.body.geometry = { ...r.body.geometry, nestShape: null };
     if (f.shape === "Rectangle" && f.asBar) {
       if (f.hasHole) return { problem: "A flat bar has no hole — untick \"Cut as bar\" or remove the hole." };
       r.body.geometry = { ...r.body.geometry, nestAs: "1D" };
@@ -281,7 +283,7 @@ export function AddPartDialog({
       }),
     }).catch(() => null);
     if (!res?.ok) { setBusy(false); toast.error(editing ? "Failed to update the part" : "Failed to add the part"); return; }
-    if (editing && ((await res.clone().json().catch(() => null)) as { dxfRemoved?: boolean } | null)?.dxfRemoved) toast.warning("The size changed, so the old DXF was removed from this part.");
+    if (editing && ((await res.clone().json().catch(() => null)) as { dxfRemoved?: boolean } | null)?.dxfRemoved) toast.warning("The shape or size changed, so the old DXF was removed from this part.");
     // Shapes drawn from sizes (arc, cone, triangle, ...) are stored with their outline as a DXF, so "Send to Nesting" can nest them.
     // A plain rectangle needs none (it is nested from its size).
     let dxfFailed = false;

@@ -7,6 +7,7 @@ import { resolvePartQty } from "./part-group.service";
 import { resetNests } from "./nest-link.service";
 import { sameSize } from "@/server/calc/part-geometry";
 import { shapeAfterEdit } from "@/server/calc/plate-shape";
+import { cleanNestShape } from "@/features/takeoff/nest-shape";
 import { Prisma } from "@prisma/client";
 import { trackPartChange, undoLabel } from "./part-undo.service";
 import { trashPart } from "./part-trash.service";
@@ -102,8 +103,11 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
   const qty = groupId ? await resolvePartQty(projectId, groupId, qtyPerAssembly, input.qty) : input.qty;
   // a shaped plate keeps its outline unless its size, area or shape is changed
   let next = input;
+  let shapeReplaced = false;
   if (input.partType === "PLATE" && existing.partType === "PLATE" && input.geometry.nestAs !== "1D") {
     const nestShape = shapeAfterEdit(input, { geometry: existing.geometry as never, areaFormula: existing.areaFormula });
+    const oldShape = cleanNestShape((existing.geometry as { nestShape?: unknown }).nestShape);
+    shapeReplaced = !!oldShape && JSON.stringify(oldShape) !== JSON.stringify(cleanNestShape(nestShape));
     const areaFormula = nestShape ? input.areaFormula?.trim() || existing.areaFormula : input.areaFormula;
     next = { ...input, areaFormula, geometry: { ...input.geometry, nestShape: nestShape as never } };
   }
@@ -115,12 +119,12 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
 
   // the old props go first: the part type may have changed
   const where = { partId: id };
-  // A DXF outline belongs to one size: when the size or type changes it is taken off the part (Ctrl+Z brings it back).
+  // A DXF outline belongs to one shape and size: when the shape, size or type changes it is taken off the part (Ctrl+Z brings it back).
   // A typed shape's outline is written again from the new values.
   const outline = row.geometry;
   const dxf = outline?.source === "DXF" ? outline : null;
   const plate = (props.plate as { create?: { lengthMm: number; widthMm: number } } | undefined)?.create;
-  const dxfRemoved = !!dxf && (columns.partType !== row.partType || (!!plate && !sameSize(Number(dxf.extentXMm), Number(dxf.extentYMm), Number(plate.lengthMm), Number(plate.widthMm))));
+  const dxfRemoved = !!dxf && (shapeReplaced || columns.partType !== row.partType || (!!plate && !sameSize(Number(dxf.extentXMm), Number(dxf.extentYMm), Number(plate.lengthMm), Number(plate.widthMm))));
   const keptDxf = dxf && !dxfRemoved ? dxf : null;
   const shapeParams = (props.geometry as { create?: { shapeParams?: object } } | undefined)?.create?.shapeParams;
   if (keptDxf) {
@@ -141,7 +145,7 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
     return toLegacyPart(results[6] as Parameters<typeof toLegacyPart>[0]);
   });
   const changes = describeChanges(existing, part);
-  if (dxfRemoved) changes.push("DXF removed (the size changed)");
+  if (dxfRemoved) changes.push("DXF removed (the shape or size changed)");
   if (changes.length) {
     await logActivity({ userId, action: "UPDATE", entity: "TAKEOFF_PART", entityId: id, projectId, detail: `"${part.description}": ${changes.join(", ")}` });
   }

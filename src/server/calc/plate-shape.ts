@@ -41,12 +41,14 @@ interface PlateInput { width: number; length: number; cutoffFormula?: string | n
 /**
  * What an edit does to the stored shape. The same size, area formula and no new cut-out keep it (even when the form did
  * not send it back). Changing one of them by hand turns the plate into a plain one. A different shape replaces it.
+ * `nestShape: null` (not just missing) means the person picked Rectangle: the old outline goes even at the same size.
  */
 export function shapeAfterEdit(
   next: { geometry: PlateInput; areaFormula?: string | null },
   stored: { geometry: PlateInput; areaFormula: string | null },
 ): unknown {
   const old = cleanNestShape(stored.geometry.nestShape);
+  if (next.geometry.nestShape === null) return null;
   const sent = cleanNestShape(next.geometry.nestShape);
   if (!old || (sent && JSON.stringify(sent) !== JSON.stringify(old))) return next.geometry.nestShape ?? null;
   const text = (f?: string | null) => (f ?? "").replace(/\s+/g, "");

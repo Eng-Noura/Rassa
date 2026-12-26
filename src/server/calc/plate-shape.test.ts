@@ -21,3 +21,10 @@ describe("shaped plates", () => {
     expect(shapeAfterEdit({ geometry: { width: 0.9, length: 0.9, nestShape: other } }, stored)).toEqual(other);
   });
 });
+
+describe("circle changed to a rectangle of the same size", () => {
+  it("drops the circle outline", () => {
+    const stored = { geometry: { width: 0.75, length: 0.75, nestShape: { kind: "circle", d: 750, hole: 200 } }, areaFormula: "PI()*(0.75/2)^2-(PI()*(0.2/2)^2)" };
+    expect(shapeAfterEdit({ geometry: { width: 0.75, length: 0.75, nestShape: null }, areaFormula: null }, stored)).toBeNull();
+  });
+});
