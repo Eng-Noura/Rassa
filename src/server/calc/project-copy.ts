@@ -5,7 +5,7 @@
  * Source files get new rows that point at the SAME stored blob (see source-file.service.ts).
  */
 type Row = Record<string, unknown> & { id?: string };
-type PartRow = Row & { id: string; plate?: Row | null; cone?: Row | null; linear?: Row | null; accessory?: Row | null; geometry?: Row | null };
+type PartRow = Row & { id: string; plate?: Row | null; cone?: Row | null; linear?: Row | null; accessory?: Row | null; geometry?: Row | null; segmentation?: (Row & { segments: Row[] }) | null };
 type ResultRow = Row & { id: string; status: string; sheets: Row[]; bars: Row[]; placements: Row[]; cuts: Row[] };
 
 export interface ProjectSource {
@@ -14,7 +14,8 @@ export interface ProjectSource {
   scopeItems: Row[];
   sourceFiles: Row[];
   importBatches: Row[];
-  takeoffDrawings: (Row & { parts: PartRow[] })[];
+  takeoffDrawings: Row[];
+  takeoffParts: PartRow[];
   nestingWorkspaces: (Row & { items: Row[]; results: ResultRow[] })[];
 }
 
@@ -54,29 +55,35 @@ export function planProjectCopy(src: ProjectSource, projectId: string, userId: s
   const linearPartProps: Row[] = [];
   const accessoryProps: Row[] = [];
   const partGeometry: Row[] = [];
-  for (const { parts, ...drawing } of src.takeoffDrawings) {
-    const drawingId = fresh(drawing.id);
-    takeoffDrawing.push(row(drawing, { id: drawingId, projectId }));
-    for (const { plate, cone, linear, accessory, geometry, ...part } of parts) {
-      const partId = fresh(part.id);
-      takeoffPart.push(
-        row(part, {
-          id: partId,
-          drawingId,
-          groupId: ref(part.groupId),
-          scopeId: ref(part.scopeId),
-          workOrderGroupId: ref(part.workOrderGroupId),
-          importBatchId: ref(part.importBatchId),
-          version: 1,
-          createdById: userId,
-          updatedById: userId,
-        }),
-      );
-      if (plate) plateProps.push(row(plate, { partId }));
-      if (cone) coneProps.push(row(cone, { partId }));
-      if (linear) linearPartProps.push(row(linear, { partId }));
-      if (accessory) accessoryProps.push(row(accessory, { partId }));
-      if (geometry) partGeometry.push(row(geometry, { partId, sourceFileId: ref(geometry.sourceFileId) }));
+  const partSegmentation: Row[] = [];
+  const partSegment: Row[] = [];
+  for (const drawing of src.takeoffDrawings) takeoffDrawing.push(row(drawing, { id: fresh(drawing.id), projectId }));
+  for (const { plate, cone, linear, accessory, geometry, segmentation, ...part } of src.takeoffParts) {
+    const partId = fresh(part.id);
+    takeoffPart.push(
+      row(part, {
+        id: partId,
+        projectId,
+        drawingId: ref(part.drawingId),
+        groupId: ref(part.groupId),
+        scopeId: ref(part.scopeId),
+        workOrderGroupId: ref(part.workOrderGroupId),
+        importBatchId: ref(part.importBatchId),
+        version: 1,
+        createdById: userId,
+        updatedById: userId,
+      }),
+    );
+    if (plate) plateProps.push(row(plate, { partId }));
+    if (cone) coneProps.push(row(cone, { partId }));
+    if (linear) linearPartProps.push(row(linear, { partId }));
+    if (accessory) accessoryProps.push(row(accessory, { partId }));
+    if (geometry) partGeometry.push(row(geometry, { partId, sourceFileId: ref(geometry.sourceFileId) }));
+    if (segmentation) {
+      const { segments, ...split } = segmentation;
+      const segmentationId = fresh(split.id);
+      partSegmentation.push(row(split, { id: segmentationId, partId, createdById: userId }));
+      for (const s of segments) partSegment.push(row(s, { id: newId(), segmentationId }));
     }
   }
 
@@ -111,7 +118,7 @@ export function planProjectCopy(src: ProjectSource, projectId: string, userId: s
     // in insert order (parents before children)
     tables: {
       partGroup, workOrderGroup, scopeItem, sourceFile, partImportBatch, takeoffDrawing, takeoffPart,
-      plateProps, coneProps, linearPartProps, accessoryProps, partGeometry,
+      plateProps, coneProps, linearPartProps, accessoryProps, partGeometry, partSegmentation, partSegment,
       nestingWorkspace, nestingItem, nestingResult, nestingSheet, nestingBar, nestingPlacement, nestingCut,
     },
     partGroupParents,

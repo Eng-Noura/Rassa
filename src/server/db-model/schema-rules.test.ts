@@ -46,7 +46,7 @@ describe("Phase 1 schema rules", () => {
   });
 
   it("JSON is only used for flexible metadata and outline geometry", () => {
-    const allowed = new Set(["SourceFile.parseReport", "PartGeometry.outline", "PartGeometry.holes", "PartGeometry.shapeParams", "PartGeometry.extras", "NestingWorkspace.settings", "NestingResult.config"]);
+    const allowed = new Set(["SourceFile.parseReport", "PartGeometry.outline", "PartGeometry.holes", "PartGeometry.shapeParams", "PartGeometry.extras", "PartGeometry.exact", "PartGeometry.sketch", "NestingWorkspace.settings", "NestingResult.config"]);
     const json = phase1.flatMap((n) => model(n).fields.filter((f) => f.type === "Json").map((f) => `${n}.${f.name}`));
     expect(json.filter((j) => !allowed.has(j))).toEqual([]);
   });

@@ -10,8 +10,8 @@ vi.mock("@/server/db/client", () => ({
   prisma: {
     takeoffDrawing: { findUnique: async ({ where }: { where: { id: string } }) => db.drawings.find((d) => d.id === where.id) ?? null },
     takeoffPart: {
-      findFirst: async ({ where }: { where: { id: string; drawing: { projectId: string } } }) =>
-        db.parts.find((p) => p.id === where.id && db.drawings.find((d) => d.id === p.drawingId)?.projectId === where.drawing.projectId) ?? null,
+      findFirst: async ({ where }: { where: { id: string; projectId: string } }) =>
+        db.parts.find((p) => p.id === where.id && db.drawings.find((d) => d.id === p.drawingId)?.projectId === where.projectId) ?? null,
       aggregate: async ({ where }: { where: { drawingId: string } }) => ({ _max: { itemNo: Math.max(0, ...db.parts.filter((p) => p.drawingId === where.drawingId).map((p) => p.itemNo)) || null } }),
     },
   },

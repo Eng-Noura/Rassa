@@ -45,7 +45,7 @@ const count = async (table: string, where = "true", params: unknown[] = []) => N
 
 d("Phase 1 database model", () => {
   beforeAll(async () => {
-    ts = await openTestSchema();
+    ts = await openTestSchema({ applyAll: true });
     c = ts.client;
     // committed reference data used by every test
     await c.query(`INSERT INTO users(id,name,email,password,"updatedAt") VALUES('u1','Tester','t@example.test','x',now())`);
@@ -318,7 +318,7 @@ d("Phase 1 database model", () => {
   // ------------------------------------------------------------------------------------------------------------------
   describe("12. referential integrity and the concurrency foundation", () => {
     it("foreign keys are enforced everywhere a part points", async () => {
-      expect((await expectDbError(c, `INSERT INTO takeoff_parts(id,"itemNo",description,"partType",quantity,"drawingId","updatedAt") VALUES('x',1,'p','PLATE',1,'nope',now())`)).code).toBe(FK);
+      expect((await expectDbError(c, `INSERT INTO takeoff_parts(id,"itemNo",description,"partType",quantity,"drawingId","projectId","updatedAt") VALUES('x',1,'p','PLATE',1,'nope','p1',now())`)).code).toBe(FK);
       expect((await expectDbError(c, `INSERT INTO takeoff_parts(id,"itemNo",description,"partType",quantity,"drawingId","materialGradeId","updatedAt") VALUES('x',1,'p','PLATE',1,'d1','nope',now())`)).code).toBe(FK);
       await part("a", "PLATE"); await plate("a");
       await c.query(`DELETE FROM takeoff_parts WHERE id='a'`);
@@ -490,7 +490,7 @@ d("Phase 1 database model", () => {
         if (fks.length !== rels.length) problems.push(`${table}: ${fks.length} foreign keys in the database vs ${rels.length} relations in the schema`);
 
         // indexes (primary, unique and plain), both directions
-        const ix = (await c.query(`SELECT i.indisunique, i.indisprimary, array_agg(a.attname::text ORDER BY k.ord) AS cols FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord) JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indrelid = (quote_ident(current_schema()) || '.' || quote_ident($1))::regclass GROUP BY i.indexrelid, i.indisunique, i.indisprimary`, [table])).rows;
+        const ix = (await c.query(`SELECT i.indisunique, i.indisprimary, array_agg(a.attname::text ORDER BY k.ord) AS cols FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord) JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indpred IS NULL AND i.indrelid = (quote_ident(current_schema()) || '.' || quote_ident($1))::regclass GROUP BY i.indexrelid, i.indisunique, i.indisprimary`, [table])).rows;
         const key = (kind: string, cols: string[]) => `${kind}(${cols.join(",")})`;
         const have = ix.map((r) => key(r.indisprimary ? "primary" : r.indisunique ? "unique" : "index", r.cols)).sort();
         const want = (dm.indexes as { model: string; type: string; fields: { name: string }[] }[])

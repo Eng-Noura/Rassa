@@ -9,17 +9,15 @@ const source = (): ProjectSource => ({
   scopeItems: [{ id: "s1" }],
   sourceFiles: [{ id: "f1", storagePath: "blob/a.dxf" }],
   importBatches: [{ id: "b1", sourceFileId: "f1" }],
-  takeoffDrawings: [
-    {
-      id: "d1",
-      parts: [
+  takeoffDrawings: [{ id: "d1" }],
+  takeoffParts: [
         {
-          id: "p1", groupId: "g2", scopeId: "s1", workOrderGroupId: "w1", importBatchId: "b1", materialGradeId: "grade", version: 7,
+          id: "p1", drawingId: "d1", groupId: "g2", scopeId: "s1", workOrderGroupId: "w1", importBatchId: "b1", materialGradeId: "grade", version: 7,
           plate: { partId: "p1", grainDirection: null }, cone: null, linear: null, accessory: null,
           geometry: { partId: "p1", sourceFileId: "f1", holes: null },
+          segmentation: { id: "sg1", partId: "p1", method: "MANUAL", segments: [{ id: "se1", segmentationId: "sg1", segmentNo: 1 }] },
         },
-      ],
-    },
+        { id: "p2", drawingId: null },
   ],
   nestingWorkspaces: [
     {
@@ -50,6 +48,10 @@ describe("planProjectCopy", () => {
       workOrderGroupId: t.workOrderGroup[0].id, importBatchId: t.partImportBatch[0].id,
       materialGradeId: "grade", version: 1,
     });
+    expect(t.takeoffPart[1]).toMatchObject({ projectId: "new-project" });
+    expect(t.takeoffPart[1]).not.toHaveProperty("drawingId");
+    expect(t.partSegmentation[0]).toMatchObject({ partId: part.id });
+    expect(t.partSegment[0]).toMatchObject({ segmentationId: t.partSegmentation[0].id });
     expect(partGroupParents).toEqual([{ id: g2.id, parentId: g1.id }]);
     expect(t.plateProps[0].partId).toBe(part.id);
     expect(t.partGeometry[0]).toMatchObject({ partId: part.id, sourceFileId: t.sourceFile[0].id });

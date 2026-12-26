@@ -83,7 +83,7 @@ async function syncMaterials(estimateId: string, projectId: string, scrap: Scrap
   const rows = req.rows.filter((r) => r.weightKg != null && r.weightKg > 0);
 
   const [parts, items, existing] = await Promise.all([
-    findLegacyParts({ drawing: { projectId }, partType: { not: "ACCESSORY" } }),
+    findLegacyParts({ projectId, partType: { not: "ACCESSORY" } }),
     prisma.estimateItem.findMany({ where: { estimateId, scopeItemId: { not: null } }, select: { id: true, scopeItemId: true } }),
     prisma.estimateMaterial.findMany({ where: { estimateId } }),
   ]);
@@ -179,7 +179,7 @@ async function syncItems(estimateId: string, projectId: string) {
 const defaultOps = () => DEFAULT_OPERATIONS.map((o, n) => ({ name: o.name, costType: o.costType, unit: o.unit, percentBase: o.percentBase ?? null, rate: 0, selected: false, source: "DEFAULT", sortOrder: n }));
 
 async function scopeMetrics(projectId: string) {
-  const parts = await findLegacyParts({ drawing: { projectId }, scopeId: { not: null }, partType: { not: "ACCESSORY" } });
+  const parts = await findLegacyParts({ projectId, scopeId: { not: null }, partType: { not: "ACCESSORY" } });
   const m = new Map<string, { weightKg: number; pieces: number }>();
   for (const p of parts) { const c = m.get(p.scopeId!) ?? { weightKg: 0, pieces: 0 }; c.weightKg += p.weightKg; c.pieces += p.qty; m.set(p.scopeId!, c); }
   return m;

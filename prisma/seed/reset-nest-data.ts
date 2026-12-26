@@ -37,7 +37,7 @@ async function main() {
   for (const p of projects) {
     const [workspaces, parts, drawings] = await Promise.all([
       prisma.nestingWorkspace.count({ where: { projectId: p.id } }),
-      prisma.takeoffPart.count({ where: { drawing: { projectId: p.id } } }),
+      prisma.takeoffPart.count({ where: { projectId: p.id } }),
       prisma.takeoffDrawing.count({ where: { projectId: p.id } }),
     ]);
     console.log(`${p.number} — ${p.name}: ${workspaces} saved nest(s), ${parts} part(s) in ${drawings} drawing(s)${wholeList ? " (the parts and drawings will go too)" : ""}`);

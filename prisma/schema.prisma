@@ -126,6 +126,7 @@ model Project {
   createdBy   User   @relation("ProjectCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
 
   takeoffDrawings   TakeoffDrawing[]
+  takeoffParts    TakeoffPart[]
   scopeItems        ScopeItem[]
   sourceFiles       SourceFile[]
   importBatches     PartImportBatch[]
@@ -172,6 +173,7 @@ model TakeoffDrawing {
 
   parts TakeoffPart[]
 
+  @@unique([id, projectId])
   @@map("takeoff_drawings")
 }
 
@@ -428,8 +430,11 @@ model TakeoffPart {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  drawingId String
-  drawing   TakeoffDrawing @relation(fields: [drawingId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  /// Optional. The pair (drawingId, projectId) is the foreign key, so a part cannot sit in another project's drawing.
+  drawingId String?
+  drawing   TakeoffDrawing? @relation(fields: [drawingId, projectId], references: [id, projectId], onDelete: Cascade)
 
   materialGradeId String?
   materialGrade   MaterialGrade? @relation(fields: [materialGradeId], references: [id], onDelete: NoAction)
@@ -456,6 +461,7 @@ model TakeoffPart {
   geometry  PartGeometry?
 
   nestingItems NestingItem[]
+  segmentation PartSegmentation?
 
   @@unique([drawingId, itemNo])
   @@unique([id, partType])
@@ -465,6 +471,7 @@ model TakeoffPart {
   @@index([workOrderGroupId])
   @@index([materialGradeId])
   @@index([partType])
+  @@index([projectId])
   @@map("takeoff_parts")
 }
 
@@ -499,6 +506,7 @@ model ConeProps {
   topDiameterMm    Decimal  @default(0) @db.Decimal(12, 3)
   heightMm         Decimal  @db.Decimal(12, 3)
   thicknessMm      Decimal  @db.Decimal(8, 3)
+  diameterBasis    DiameterBasis? // no default: cone segmentation stays locked until it is chosen
 
   part TakeoffPart @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
 
@@ -551,6 +559,8 @@ model PartGeometry {
   holes           Json? // [[{x, y}, …], …]
   shapeParams     Json? // typed shape parameters (validated by zod) when source = SHAPE
   extras          Json? // lossless carrier for unmodelled source data
+  exact           Json? // exact outline and holes (lines and true arcs), versioned; outline / holes are derived from it
+  sketch          Json? // editable drawing: entities, constraints, dimensions
   extentXMm       Decimal        @db.Decimal(12, 3) // outline extent along its OWN X axis (source orientation preserved)
   extentYMm       Decimal        @db.Decimal(12, 3) // outline extent along its OWN Y axis
   sourceEntityKey String? // which contour / part of a multi-part DXF
@@ -764,8 +774,8 @@ model TakeoffPartTrash {
   id            String   @id @default(cuid())
   projectId     String
   project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  drawingId     String // where it was (the drawing may be gone by the time it is restored)
-  drawingNumber String
+  drawingId     String?// where it was (the drawing may be gone by the time it is restored)
+  drawingNumber String?
   partId        String // the id the part had
   description   String
   snapshot      Json // every column of the part
@@ -1300,4 +1310,62 @@ model EstimateTemplate {
 
   @@unique([kind, name])
   @@map("estimate_templates")
+}
+
+enum DiameterBasis {
+  INSIDE
+  OUTSIDE
+  MEAN
+}
+
+enum SegmentationMethod {
+  AUTO_FLAT
+  MANUAL
+  CONE_GORES
+  CONE_COURSES
+  CONE_MIXED
+}
+
+enum AllowanceType {
+  NONE
+  GAP
+  OVERLAP
+}
+
+/// How one part is split into pieces that fit the stock. At most one per part; weight and area stay on the part.
+model PartSegmentation {
+  id                 String             @id @default(cuid())
+  partId             String             @unique
+  part               TakeoffPart        @relation(fields: [partId], references: [id], onDelete: Cascade)
+  method             SegmentationMethod
+  allowanceType      AllowanceType      @default(NONE)
+  allowanceMm        Decimal            @default(0) @db.Decimal(8, 3)
+  layout             Json // sheet positions or the automatic settings
+  sourceSignature    String // the part as it was when it was split
+  outdatedAt         DateTime?
+  uncoveredConfirmed Boolean            @default(false)
+  version            Int                @default(1)
+  createdById        String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  segments PartSegment[]
+
+  @@map("part_segmentations")
+}
+
+model PartSegment {
+  id             String           @id @default(cuid())
+  segmentationId String
+  segmentation   PartSegmentation @relation(fields: [segmentationId], references: [id], onDelete: Cascade)
+  segmentNo      Int
+  sheetIndex     Int?
+  lengthMm       Decimal          @db.Decimal(12, 3)
+  widthMm        Decimal          @db.Decimal(12, 3)
+  finalAreaM2    Decimal          @db.Decimal(14, 6)
+  cutAreaM2      Decimal          @db.Decimal(14, 6)
+  geometry       Json
+
+  @@unique([segmentationId, segmentNo])
+  @@map("part_segments")
 }

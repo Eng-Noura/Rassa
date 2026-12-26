@@ -40,7 +40,7 @@ async function linkedPartId(projectId: string, pieceId: number): Promise<{ found
   const piece = ws ? parseNestPieces(ws.dataJson).find((p) => p.id === pieceId) : undefined;
   if (!piece) return { found: false, partId: null };
   if (!piece.partId) return { found: true, partId: null };
-  const part = await prisma.takeoffPart.findFirst({ where: { id: piece.partId, drawing: { projectId } }, select: { id: true } });
+  const part = await prisma.takeoffPart.findFirst({ where: { id: piece.partId, projectId }, select: { id: true } });
   return { found: true, partId: part?.id ?? null };
 }
 

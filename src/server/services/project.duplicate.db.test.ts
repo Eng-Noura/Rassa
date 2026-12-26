@@ -18,6 +18,7 @@ import { duplicateProject } from "./project.service";
 const include = {
   sourceFiles: true,
   takeoffDrawings: { include: { parts: { orderBy: { itemNo: "asc" as const }, include: { plate: true, linear: true, geometry: true } } } },
+  takeoffParts: { where: { drawingId: null }, include: { segmentation: { include: { segments: true } } } },
   nestingWorkspaces: {
     orderBy: { kind: "asc" as const },
     include: { items: true, results: { include: { sheets: true, bars: true, placements: true, cuts: true } } },
@@ -33,7 +34,7 @@ describe.skipIf(!hasTestDatabase)("duplicateProject (database)", () => {
   const load = (id: string) => prisma.project.findUniqueOrThrow({ where: { id }, include });
 
   beforeAll(async () => {
-    schema = await openTestSchema();
+    schema = await openTestSchema({ applyAll: true });
     const url = new URL(TEST_DATABASE_URL!);
     url.searchParams.set("schema", schema.schema);
     prisma = new PrismaClient({ datasourceUrl: url.toString() });
@@ -48,7 +49,7 @@ describe.skipIf(!hasTestDatabase)("duplicateProject (database)", () => {
     });
     const plate = await prisma.takeoffPart.create({
       data: {
-        drawingId, itemNo: 1, description: "Plate", partType: "PLATE", quantity: 2,
+        projectId, drawingId, itemNo: 1, description: "Plate", partType: "PLATE", quantity: 2,
         plate: { create: { lengthMm: 200, widthMm: 100, thicknessMm: 6 } },
       },
     });
@@ -61,8 +62,16 @@ describe.skipIf(!hasTestDatabase)("duplicateProject (database)", () => {
     const section = await prisma.linearSection.create({ data: { category: "BAR", designation: "Ø20", barShape: "ROUND", sizeMm: 20 } });
     const bar = await prisma.takeoffPart.create({
       data: {
-        drawingId, itemNo: 2, description: "Rod", partType: "BAR", quantity: 1,
+        projectId, drawingId, itemNo: 2, description: "Rod", partType: "BAR", quantity: 1,
         linear: { create: { sectionId: section.id, sectionCategory: "BAR", lengthMm: 500 } },
+      },
+    });
+
+    await prisma.takeoffPart.create({
+      data: {
+        projectId, itemNo: 1, description: "No drawing", partType: "PLATE", quantity: 1,
+        plate: { create: { lengthMm: 4000, widthMm: 100, thicknessMm: 6 } },
+        segmentation: { create: { method: "MANUAL", layout: {}, sourceSignature: "s", segments: { create: [{ segmentNo: 1, lengthMm: 4000, widthMm: 100, finalAreaM2: 0.4, cutAreaM2: 0.4, geometry: {} }] } } },
       },
     });
 
@@ -108,6 +117,9 @@ describe.skipIf(!hasTestDatabase)("duplicateProject (database)", () => {
     expect(one.items[0].partId).toBe(rod.id);
     expect(two.results[0].placements[0].itemId).toBe(two.items[0].id);
     expect(one.results[0].cuts[0].itemId).toBe(one.items[0].id);
+
+    expect(copy.takeoffParts[0].segmentation!.segments).toHaveLength(1);
+    expect(copy.takeoffParts[0].segmentation!.id).not.toBe(before.takeoffParts[0].segmentation!.id);
 
     await prisma.project.delete({ where: { id: projectId } });
     expect(await load(created!.id)).toEqual(copy);

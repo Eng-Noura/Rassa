@@ -16,19 +16,19 @@ const KINDS: NestKind[] = ["2D", "1D"];
 
 export async function loadSpecs(projectId: string): Promise<LinkedSpec[]> {
   const [parts, drawings] = await Promise.all([
-    findLegacyParts({ drawing: { projectId } }),
+    findLegacyParts({ projectId }),
     prisma.takeoffDrawing.findMany({ where: { projectId }, select: { id: true, drawingNumber: true } }),
   ]);
   const drawingNumber = new Map(drawings.map((d) => [d.id, d.drawingNumber]));
   return parts.map((p) => ({
     id: p.id, description: p.description, material: p.material, thicknessMm: p.thicknessMm, partType: p.partType, geometry: p.geometry, qty: p.qty,
-    groupId: p.groupId, drawingNumber: drawingNumber.get(p.drawingId) ?? "", itemNo: p.itemNo, nestKind: null, nestPartId: null,
+    groupId: p.groupId, drawingNumber: (p.drawingId ? drawingNumber.get(p.drawingId) : null) ?? "", itemNo: p.itemNo, nestKind: null, nestPartId: null,
   }));
 }
 
 /** The snapshot without anything the Part List no longer says; `dropped` tells an open tab to read the nest again. */
 export async function onlyCurrent(projectId: string, kind: NestKind, data: unknown): Promise<{ data: unknown; dropped: boolean }> {
-  const [parts, specs] = await Promise.all([findLegacyParts({ drawing: { projectId } }), loadSpecs(projectId)]);
+  const [parts, specs] = await Promise.all([findLegacyParts({ projectId }), loadSpecs(projectId)]);
   const revs = new Map(parts.map((p) => [p.id, partRev(p)]));
   const clean = dropStaleRows(data, kind, revs);
   return { data: dropLabelPrefix(clean ?? data, specs), dropped: clean !== null };

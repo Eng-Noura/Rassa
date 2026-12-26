@@ -83,7 +83,7 @@ export async function createPart(input: TakeoffPartInputData, userId: string) {
   const { result: part } = await trackPartChange(
     { userId, projectId, label: (p: { description: string }) => undoLabel("Add", [p.description]), beforeIds: [], afterIds: (p) => [p.id] },
     async () => toLegacyPart(
-      await prisma.takeoffPart.create({ data: { ...columns, ...props, drawingId: input.drawingId, groupId, qtyPerAssembly, createdById: userId }, include: PART_INCLUDE }),
+      await prisma.takeoffPart.create({ data: { ...columns, ...props, projectId, drawingId: input.drawingId, groupId, qtyPerAssembly, createdById: userId }, include: PART_INCLUDE }),
     ),
   );
   await logActivity({ userId, action: "CREATE", entity: "TAKEOFF_PART", entityId: part.id, projectId, detail: `Added "${part.description}" — ${part.partType}, qty ${part.qty}` });
@@ -94,7 +94,7 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
   const row = await prisma.takeoffPart.findUnique({ where: { id }, include: PART_INCLUDE });
   if (!row) throw new Error("NOT_FOUND");
   const existing = toLegacyPart(row);
-  const projectId = await projectOfDrawing(existing.drawingId);
+  const projectId = row.projectId;
 
   // Fields left out of the payload keep their stored value; groupId: null un-groups.
   const groupId = input.groupId === undefined ? existing.groupId : input.groupId;
@@ -153,7 +153,7 @@ export async function deletePart(id: string, userId: string) {
   const row = await prisma.takeoffPart.findUnique({ where: { id }, include: PART_INCLUDE });
   if (!row) throw new Error("NOT_FOUND");
   const part = toLegacyPart(row);
-  const projectId = await projectOfDrawing(part.drawingId);
+  const projectId = row.projectId;
   // one transaction: if the delete is refused, no copy is left in the Trash
   let trashId: string | null;
   let undoId: string | null;

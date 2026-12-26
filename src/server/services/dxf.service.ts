@@ -15,7 +15,7 @@ import { resetNests } from "./nest-link.service";
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
 const findPart = (id: string) =>
-  prisma.takeoffPart.findUnique({ where: { id }, include: { plate: true, geometry: { include: { sourceFile: true } }, drawing: { select: { projectId: true } } } });
+  prisma.takeoffPart.findUnique({ where: { id }, include: { plate: true, geometry: { include: { sourceFile: true } } } });
 
 export async function saveAndParseDxf(takeoffPartId: string, file: File, userId: string) {
   const part = await findPart(takeoffPartId);
@@ -35,7 +35,7 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
     extents = fit;
   }
 
-  const projectId = part.drawing.projectId;
+  const projectId = part.projectId;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const key = { projectId_kind_sha256: { projectId, kind: "DXF" as const, sha256 } };
   let source = await prisma.sourceFile.findUnique({ where: key });
@@ -73,7 +73,7 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
 export async function deleteDxf(takeoffPartId: string, userId: string) {
   const part = await findPart(takeoffPartId);
   if (part?.geometry?.source !== "DXF") return null;
-  const projectId = part.drawing.projectId;
+  const projectId = part.projectId;
   const fileName = part.geometry.sourceFile?.fileName ?? "";
   // a typed shape that the DXF covered comes back, when it still fits the plate
   const shape = (part.geometry.shapeParams as { nestShape?: unknown } | null)?.nestShape;

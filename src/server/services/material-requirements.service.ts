@@ -3,7 +3,7 @@ import { classify, findGrade, r1, type ReqRow, type ReqType } from "@/features/m
 
 /** The steel the Part List needs, in kg per material / thickness / section. Used by Pricing. */
 export async function getMaterialRequirements(projectId: string): Promise<{ rows: Pick<ReqRow, "id" | "type" | "grade" | "spec" | "thicknessMm" | "required" | "weightKg">[] }> {
-  const parts = await findLegacyParts({ drawing: { projectId }, partType: { not: "ACCESSORY" } });
+  const parts = await findLegacyParts({ projectId, partType: { not: "ACCESSORY" } });
   const groups = new Map<string, { type: ReqType; spec: string; grade: string; th: number | null; kg: number }>();
   for (const p of parts) {
     const grade = p.material?.trim() || findGrade(p.description) || "—";

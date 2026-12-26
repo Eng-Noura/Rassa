@@ -55,7 +55,8 @@ export async function duplicateProject(sourceId: string, name: string, userId: s
           scopeItems: true,
           sourceFiles: true,
           importBatches: true,
-          takeoffDrawings: { include: { parts: { include: { plate: true, cone: true, linear: true, accessory: true, geometry: true } } } },
+          takeoffDrawings: true,
+          takeoffParts: { include: { plate: true, cone: true, linear: true, accessory: true, geometry: true, segmentation: { include: { segments: true } } } },
           nestingWorkspaces: { include: { items: true, results: { include: { sheets: true, bars: true, placements: true, cuts: true } } } },
         },
       });

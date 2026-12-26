@@ -45,7 +45,7 @@ export async function resolvePartQty(projectId: string, groupId: string | null |
 export async function recalcGroupedParts(projectId: string, userId?: string): Promise<number> {
   const [nodes, parts] = await Promise.all([
     loadNodes(projectId),
-    findLegacyParts({ drawing: { projectId }, groupId: { not: null } }),
+    findLegacyParts({ projectId, groupId: { not: null } }),
   ]);
   const updates = planPartQtyUpdates(nodes, parts);
   if (!updates.length) return 0;
@@ -80,7 +80,7 @@ export interface BoqData {
 export async function getBoq(projectId: string): Promise<BoqData> {
   const [groups, parts] = await Promise.all([
     prisma.partGroup.findMany({ where: { projectId }, orderBy: [{ sortOrder: "asc" }, { code: "asc" }] }),
-    findLegacyParts({ drawing: { projectId } }),
+    findLegacyParts({ projectId }),
   ]);
   const roll = rollupGroups(groups, parts);
   const counts = new Map<string, number>();
@@ -160,7 +160,7 @@ export interface AssignResult {
 }
 
 async function assignPartsCore(data: AssignPartsInput, userId: string): Promise<AssignResult> {
-  const parts = await findLegacyParts({ id: { in: data.partIds }, drawing: { projectId: data.projectId } });
+  const parts = await findLegacyParts({ id: { in: data.partIds }, projectId: data.projectId });
   if (parts.length !== new Set(data.partIds).size) throw new PartGroupError("Some of the selected parts do not belong to this project", 409);
 
   if (!data.groupId) {

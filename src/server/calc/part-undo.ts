@@ -17,13 +17,14 @@ export type Op =
   | { kind: "update"; id: string; snap: Snap };
 
 // Columns that change on their own (timestamps, who saved last) are not "a change by someone".
-const IGNORED_ROW = new Set(["createdAt", "updatedAt", "updatedById", "nestSyncedQty", "nestSyncedAt"]);
+const IGNORED_ROW = new Set(["createdAt", "updatedAt", "updatedById", "nestSyncedQty", "nestSyncedAt", "projectId"]);
 
+// An empty value and a missing one are the same: steps stored before a column existed do not have it.
 // Keys are sorted at every depth: the stored copy comes back from a jsonb column with its keys in another order.
 const normalise = (v: unknown, ignored: Set<string>): unknown => {
   if (Array.isArray(v)) return v.map((x) => normalise(x, ignored));
   if (v === null || typeof v !== "object") return v;
-  return Object.fromEntries(Object.entries(v).filter(([k]) => !ignored.has(k)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, normalise(x, ignored)]));
+  return Object.fromEntries(Object.entries(v).filter(([k, x]) => !ignored.has(k) && x !== null).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, normalise(x, ignored)]));
 };
 
 /** Same part, same values (the columns that change by themselves are left out). */

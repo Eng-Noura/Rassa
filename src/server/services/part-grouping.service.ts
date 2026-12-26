@@ -33,7 +33,7 @@ export async function getGroupings(projectId: string): Promise<GroupingsData> {
     prisma.partGroup.findMany({ where: { projectId }, orderBy: [{ sortOrder: "asc" }, { code: "asc" }], select: { id: true, code: true, name: true, qty: true, parentId: true } }),
     prisma.scopeItem.findMany({ where: { projectId }, orderBy: { createdAt: "asc" }, select: { id: true, description: true } }),
     prisma.workOrderGroup.findMany({ where: { projectId }, orderBy: [{ sortOrder: "asc" }, { code: "asc" }] }),
-    findLegacyParts({ drawing: { projectId }, OR: [{ scopeId: { not: null } }, { workOrderGroupId: { not: null } }] }),
+    findLegacyParts({ projectId, OR: [{ scopeId: { not: null } }, { workOrderGroupId: { not: null } }] }),
   ]);
   const sc = new Map<string, { n: number; kg: number }>();
   const wo = new Map<string, { n: number; kg: number }>();
@@ -129,7 +129,7 @@ export async function deleteGrouping(kind: GroupingKind, id: string, userId: str
 
 async function assignGroupingCore(data: AssignGroupingInput, userId: string): Promise<{ assigned: number }> {
   const ids = [...new Set(data.partIds)];
-  const found = await prisma.takeoffPart.findMany({ where: { id: { in: ids }, drawing: { projectId: data.projectId } }, select: { id: true, description: true } });
+  const found = await prisma.takeoffPart.findMany({ where: { id: { in: ids }, projectId: data.projectId }, select: { id: true, description: true } });
   if (found.length !== ids.length) throw new PartGroupingError("Some of the selected parts do not belong to this project", 409);
 
   if (data.targetId) {

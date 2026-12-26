@@ -32,7 +32,7 @@ export async function requireProjectEdit(projectId: string | null | undefined, u
 
 /** The project a Part List entity belongs to (null = not found: let the route answer 404 itself). */
 export const projectOf = {
-  part: async (id: string) => (await prisma.takeoffPart.findUnique({ where: { id }, select: { drawing: { select: { projectId: true } } } }))?.drawing.projectId ?? null,
+  part: async (id: string) => (await prisma.takeoffPart.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
   drawing: async (id: string) => (await prisma.takeoffDrawing.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
   group: async (id: string) => (await prisma.partGroup.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
   grouping: async (kind: string, id: string) =>

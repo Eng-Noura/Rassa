@@ -28,7 +28,7 @@ const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 export async function snapshotParts(ids: string[]): Promise<Map<string, Snap>> {
   const out = new Map<string, Snap>();
   if (!ids.length) return out;
-  const rows = await prisma.takeoffPart.findMany({ where: { id: { in: ids } }, include: { plate: true, cone: true, linear: true, accessory: true, geometry: true } });
+  const rows = await prisma.takeoffPart.findMany({ where: { id: { in: ids } }, include: { plate: true, cone: true, linear: true, accessory: true, geometry: true, segmentation: { include: { segments: { orderBy: { segmentNo: "asc" } } } } } });
   for (const r of rows) {
     out.set(r.id, json({ row: r as Rec }));
   }
@@ -108,7 +108,7 @@ export async function applyUndoRedo(userId: string, projectId: string, direction
   }
 
   // everything that is written needs its drawing; a deleted drawing cannot get its parts back
-  const need = [...new Set(ops.flatMap((o) => (o.kind === "delete" ? [] : [String(o.snap.row.drawingId)])))];
+  const need = [...new Set(ops.flatMap((o) => (o.kind === "delete" ? [] : (o.snap.row.drawingId ? [String(o.snap.row.drawingId)] : []))))];
   if (need.length) {
     const have = new Set((await prisma.takeoffDrawing.findMany({ where: { id: { in: need }, projectId }, select: { id: true } })).map((d) => d.id));
     if (need.some((d) => !have.has(d))) throw new UndoError("The drawing of this part was deleted, so the step cannot be applied.");
@@ -123,12 +123,12 @@ export async function applyUndoRedo(userId: string, projectId: string, direction
           continue;
         }
         if (o.kind === "create") {
-          const row: Rec = { ...o.row, id: o.id };
+          const row: Rec = { ...o.row, id: o.id, projectId };
           // the item number may have been given to a newer part
-          const drawingId = String(o.row.drawingId);
-          const clash = await tx.takeoffPart.findFirst({ where: { drawingId, itemNo: o.row.itemNo as number }, select: { id: true } });
+          const drawingId = o.row.drawingId ? String(o.row.drawingId) : null;
+          const clash = await tx.takeoffPart.findFirst({ where: { projectId, drawingId, itemNo: o.row.itemNo as number }, select: { id: true } });
           if (clash) {
-            const last = await tx.takeoffPart.aggregate({ where: { drawingId }, _max: { itemNo: true } });
+            const last = await tx.takeoffPart.aggregate({ where: { projectId, drawingId }, _max: { itemNo: true } });
             row.itemNo = (last._max.itemNo ?? 0) + 1;
           }
           await tx.takeoffPart.create({ data: createData(row) as never });
@@ -141,7 +141,7 @@ export async function applyUndoRedo(userId: string, projectId: string, direction
           await tx.linearPartProps.deleteMany({ where });
           await tx.accessoryProps.deleteMany({ where });
           await tx.partGeometry.deleteMany({ where });
-          await tx.takeoffPart.update({ where: { id: o.id }, data: updateData(o.row) as never });
+          await tx.takeoffPart.update({ where: { id: o.id }, data: updateData({ ...o.row, projectId }) as never });
         }
       }
       await tx.takeoffUndo.update({ where: { id: entry.id }, data: { state: direction === "undo" ? "undone" : "done" } });

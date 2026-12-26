@@ -51,14 +51,21 @@ export function createData(snapshot: Rec): Rec {
     const { partId: _id, partType: _type, ...props } = row;
     data[key] = { create: withoutNulls(props) };
   }
+  const split = data.segmentation as Rec | undefined;
+  if (split) {
+    const { partId: _part, segments, ...columns } = split;
+    const create = ((segments ?? []) as Rec[]).map(({ segmentationId: _s, ...segment }) => withoutNulls(segment));
+    data.segmentation = { create: { ...withoutNulls(columns), segments: { create } } };
+  }
   return data;
 }
 
 /** The same snapshot as update data: empty columns are written as empty; the property rows must be deleted first. */
 export function updateData(snapshot: Rec): Rec {
-  const { id: _id, createdAt: _c, updatedAt: _u, ...data } = createData(snapshot);
+  // an edit never rewrites the split of a part: it is left as it is
+  const { id: _id, createdAt: _c, updatedAt: _u, segmentation: _s, ...data } = createData(snapshot);
   for (const [key, value] of Object.entries(snapshot)) {
-    if (value === null && !(PROPS as readonly string[]).includes(key)) data[key] = null;
+    if (value === null && key !== "segmentation" && !(PROPS as readonly string[]).includes(key)) data[key] = null;
   }
   return data;
 }
@@ -69,14 +76,14 @@ export class TrashError extends Error {
 
 /** Copy of the part (its DXF columns come with it) into the trash. Call it right before the delete. */
 export async function trashPart(partId: string, userId: string, db: Prisma.TransactionClient = prisma): Promise<string | null> {
-  const row = await db.takeoffPart.findUnique({ where: { id: partId }, include: { drawing: { select: { projectId: true, drawingNumber: true } }, plate: true, cone: true, linear: true, accessory: true, geometry: true } });
+  const row = await db.takeoffPart.findUnique({ where: { id: partId }, include: { drawing: { select: { projectId: true, drawingNumber: true } }, plate: true, cone: true, linear: true, accessory: true, geometry: true, segmentation: { include: { segments: true } } } });
   if (!row) return null;
   const { drawing, ...part } = row;
   const copy = await db.takeoffPartTrash.create({
     data: {
-      projectId: drawing.projectId,
+      projectId: part.projectId,
       drawingId: part.drawingId,
-      drawingNumber: drawing.drawingNumber,
+      drawingNumber: drawing?.drawingNumber ?? null,
       partId: part.id,
       description: part.description,
       snapshot: JSON.parse(JSON.stringify(part)),
@@ -117,11 +124,12 @@ export async function restoreFromTrash(trashId: string, userId: string) {
   const t = await prisma.takeoffPartTrash.findUnique({ where: { id: trashId } });
   if (!t) throw new TrashError("This item is no longer in the trash (it was already restored, or it is older than 30 days).", 404);
 
-  const drawing = await prisma.takeoffDrawing.findUnique({ where: { id: t.drawingId }, select: { id: true, projectId: true } });
-  if (!drawing) throw new TrashError(`Its drawing (${t.drawingNumber}) was deleted — create the drawing again, or add the part by hand.`);
+  const drawing = t.drawingId ? await prisma.takeoffDrawing.findUnique({ where: { id: t.drawingId }, select: { id: true } }) : null;
+  if (t.drawingId && !drawing) throw new TrashError(`Its drawing (${t.drawingNumber}) was deleted — create the drawing again, or add the part by hand.`);
 
   // the part was deleted from the nest too, so there is nothing to point at any more
-  const s = await reviveRow(t.snapshot as Rec, { dropNestLink: true });
+  // a copy made before parts had their own projectId does not carry it
+  const s = await reviveRow({ ...(t.snapshot as Rec), projectId: t.projectId }, { dropNestLink: true });
 
   // keep the original id unless something took it (it never should)
   const taken = await prisma.takeoffPart.findUnique({ where: { id: t.partId }, select: { id: true } });
@@ -129,15 +137,15 @@ export async function restoreFromTrash(trashId: string, userId: string) {
 
   const restored = await prisma.$transaction(async (tx) => {
     // the item number may have been given to a newer part
-    const clash = await tx.takeoffPart.findFirst({ where: { drawingId: t.drawingId, itemNo: s.itemNo as number }, select: { id: true } });
+    const clash = await tx.takeoffPart.findFirst({ where: { projectId: t.projectId, drawingId: t.drawingId, itemNo: s.itemNo as number }, select: { id: true } });
     if (clash) {
-      const last = await tx.takeoffPart.aggregate({ where: { drawingId: t.drawingId }, _max: { itemNo: true } });
+      const last = await tx.takeoffPart.aggregate({ where: { projectId: t.projectId, drawingId: t.drawingId }, _max: { itemNo: true } });
       s.itemNo = (last._max.itemNo ?? 0) + 1;
     }
     const part = await tx.takeoffPart.create({ data: createData(s) as never });
     await tx.takeoffPartTrash.delete({ where: { id: trashId } });
     return part;
   });
-  await logActivity({ userId, action: "CREATE", entity: "TAKEOFF_PART", entityId: restored.id, projectId: drawing.projectId, detail: `Restored "${restored.description}" from the Trash` });
+  await logActivity({ userId, action: "CREATE", entity: "TAKEOFF_PART", entityId: restored.id, projectId: t.projectId, detail: `Restored "${restored.description}" from the Trash` });
   return restored;
 }
