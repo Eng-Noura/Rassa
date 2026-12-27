@@ -35,7 +35,7 @@ export function CombinedReportButton({ saved = false }: { saved?: boolean }) {
           fetch(`/api/part-groupings?projectId=${projectId}`).catch(() => null),
         ]);
         if (dr?.ok) partList = { drawings: (await dr.json()) as TakeoffDrawingRow[], lists: gr?.ok ? ((await gr.json()) as Lists) : null };
-        else toast.warning("Could not read the Part List — its three tabs will be empty.");
+        else toast.warning("Could not read the Part List — the part list tab will be empty.");
       }
       const blob = await buildReportCombined({ projectName, partList, d2, d1 });
       saveBlob(blob, "project-report.xlsx");
@@ -52,12 +52,12 @@ export function CombinedReportButton({ saved = false }: { saved?: boolean }) {
       <div>
         <h3 className="text-sm font-semibold">Project report</h3>
         <p className="text-xs text-muted-foreground">
-          One Excel file, seven tabs: Part List (plates · sections &amp; pipes · accessories), raw material needed, scrap &amp; cost, data of the nested plates and bars.{" "}
+          One Excel file with three tabs, calculated by formulas: Part list, Scrap &amp; cost and Overview.{" "}
           {saved
-            ? "Built from the project's last saved 2D and 1D nests; a nest that was never run leaves its tabs empty."
+            ? "Built from the project's last saved 2D and 1D nests; a nest that was never run is left out of scrap and cost."
             : has2D || has1D
               ? `Nest data: ${[has2D && "2D", has1D && "1D"].filter(Boolean).join(" + ")}.`
-              : "The nest tabs stay empty until you run an optimization in 2D and/or 1D."}
+              : "Scrap and cost stay empty until you run an optimization in 2D and/or 1D."}
         </p>
       </div>
       <Button onClick={run} disabled={busy}>

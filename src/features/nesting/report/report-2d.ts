@@ -80,6 +80,7 @@ export function rawRows2D(result: OptResult, S: Settings): RawRow[] {
       const w = (m2: number) => (e.th > 0 ? round(m2 * e.th * DENSITY, 2) : null);
       return {
         kind: "2D" as const,
+        th: e.th, sw: e.SW, sh: e.SH, material: e.material,
         source: `sheet ${e.SW}x${e.SH}${e.th ? `x${e.th}` : ""}${e.material ? ` · ${e.material}` : ""}`,
         qty: e.qty, buyArea: round(stock), usedArea: round(e.used), buyKg: w(stock), usedKg: w(e.used),
         ...split(e.used, e.reuse, stock),

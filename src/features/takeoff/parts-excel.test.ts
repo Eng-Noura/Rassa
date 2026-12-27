@@ -58,6 +58,19 @@ describe("the shipped template", () => {
   });
 });
 
+describe("rods and bars", () => {
+  const head = ["Assembly", "Sets", "POS", "Part No. / Description", "Type", "Material", "Qty / set", "Length (mm)", "OD / Ø (mm)", "Wall Thk (mm)"];
+  const row = (type: string, size: number, thk: number | null) => ["A", 1, "1", "x", type, "S235", 1, 1000, size, thk];
+  it("reads Rod, Flat Bar and Square Bar with the template's weights", () => {
+    const res = parseExcelParts([{ name: "1D Parts", rows: [head, row("Rod", 20, null), row("Flat Bar", 100, 10), row("Square Bar", 20, null), row("Flat Bar", 100, null)] }]);
+    near(previewWeightKg(res.rows[0], 1), 2.4662, 1e-3);
+    near(previewWeightKg(res.rows[1], 1), 7.85, 1e-3);
+    near(previewWeightKg(res.rows[2], 1), 3.14, 1e-3);
+    expect(res.rows[3].problem).toMatch(/Width, Thk/);
+    for (const r of res.rows.slice(0, 3)) expect(takeoffPartSchema.safeParse({ drawingId: "d", itemNo: 1, description: r.description, qty: 1, ...r.body }).success).toBe(true);
+  });
+});
+
 describe("shapes", () => {
   const blank = { length: null, width: null, d1: null, d2: null, a: null, b: null, height: null, height2: null, radius: null, angle: null, definedBy: "", value: null, rightTrap: false, hole: null, cutouts: null, areaOverride: null };
   const area = (shape: Parameters<typeof shapeToPart>[0], s: Partial<typeof blank>, thk = 10) => {

@@ -108,12 +108,11 @@ describe("2D report", () => {
 });
 
 import { buildReportCombined, REPORT_TABS } from "./report-combined";
-import { costTotalRow } from "./raw-material";
 import { areaPerMeterOf, profileAreaPerMeter, profileWeightPerMeter, weightPerMeterOf } from "./profile-weight";
 import type { PartListInput } from "./part-list-tabs";
 import type { TakeoffPartRow } from "@/features/takeoff/types";
 
-describe("project report (seven tabs)", () => {
+describe("project report (three tabs)", () => {
   const S2: Settings = { W: 2000, H: 1000, mg: 5, gp: 5, cell: 5, ro: 2, x0: 0, GW: 0, GH: 0 };
   const g: Group = { id: 1, sn: 1, name: "Plate A", qty: 1, th: 10, material: "S235", outer: [], holes: [], w: 500, h: 400, area: 200000, per: 0 };
   const d2 = { result: { sheets: [{ items: [{ g, rot: 0, x: 0, y: 0 }], th: 10, material: "S235", used: 0 }], un: [], skip: [] } as OptResult, S: S2, groups: [g] };
@@ -141,157 +140,29 @@ describe("project report (seven tabs)", () => {
       ],
     }],
   };
-  const rowOf = (ws: ExcelJS.Worksheet, first: string, nth = 1) => {
-    let k = 0, found: ExcelJS.Row | undefined;
-    ws.eachRow((row) => { if (row.getCell(1).value === first && ++k === nth) found = row; });
-    if (!found) throw new Error(`no row ${first}`);
-    return found;
-  };
-  const rowWith = (ws: ExcelJS.Worksheet, col: number, v: string) => {
-    let found: ExcelJS.Row | undefined;
-    ws.eachRow((row) => { if (row.getCell(col).value === v && !found) found = row; });
-    if (!found) throw new Error(`no row with ${v}`);
-    return found;
-  };
+  it("has exactly the three tabs, in order, even with nothing at all", async () => {
+    for (const input of [{ projectName: "P", partList, d2, d1 }, {}]) {
+      const wb = await load(await buildReportCombined(input));
+      expect(wb.worksheets.map((w) => w.name)).toEqual([...REPORT_TABS]);
+    }
+  });
 
-  it("has exactly the seven tabs, in order", async () => {
+  it("calculates with formulas: part list, scrap & cost, overview", async () => {
     const wb = await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }));
-    expect(wb.worksheets.map((w) => w.name)).toEqual([...REPORT_TABS]);
-    // still seven tabs with nothing at all
-    const empty = await load(await buildReportCombined({}));
-    expect(empty.worksheets.map((w) => w.name)).toEqual([...REPORT_TABS]);
-  });
-
-  it("colours the tabs: dark overview, red scrap & cost, blue for plates, green for bars", async () => {
-    const wb = await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }));
-    const c = (n: string) => wb.getWorksheet(n)!.properties.tabColor?.argb;
-    expect(c("Overview")).toBe("FF333F4F");
-    expect(c("Scrap & cost")).toBe("FFC00000");
-    expect(c("Part list - Plates (2D)")).toBe(c("Data - nested plates"));
-    expect(c("Part list - Sections & pipes")).toBe(c("Data - nested bars"));
-    expect(c("Part list - Plates (2D)")).not.toBe(c("Part list - Sections & pipes"));
-  });
-
-  it("Part List tabs: plates and cones / sections, flat bars and pipes / accessories, in assembly order", async () => {
-    const wb = await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }));
-    const pl = wb.getWorksheet("Part list - Plates (2D)")!;
-    const plate = rowWith(pl, 3, "PL 260x260");
-    expect(plate.getCell(1).value).toBe("A — Conveyor");
-    expect(plate.getCell(7).value).toBe("260 × 260");
-    expect(plate.getCell(9).value).toBe(28); // total qty
-    expect(plate.getCell(11).value).toBe(1.8928); // total area
-    expect(rowWith(pl, 3, "Hopper cone").getCell(7).value).toBe("Ø500 / Ø300 × H 400");
-    expect(rowWith(pl, 3, "Hopper cone").getCell(4).value).toBe("Cone");
-    expect(JSON.stringify(pl.getSheetValues())).not.toContain("HEB 160"); // sections do not leak into the plates tab
-
-    const sec = wb.getWorksheet("Part list - Sections & pipes")!;
-    const heb = rowWith(sec, 3, "Column HEB 160");
-    expect(heb.getCell(4).value).toBe("Hot rolled");
-    expect(heb.getCell(7).value).toBe(1000); // length mm
-    expect(heb.getCell(10).value).toBe(42.6); // kg / m
-    expect(heb.getCell(13).value).toBe(25.704); // total surface area
-    expect(rowWith(sec, 3, "Stiffener").getCell(4).value).toBe("Flat bar");
-    const pipe = rowWith(sec, 3, "Pipe rail");
-    expect(pipe.getCell(4).value).toBe("Pipe");
-    expect(pipe.getCell(6).value).toBe("Ø60 × 3.2");
-
-    const acc = wb.getWorksheet("Accessories")!;
-    const bolt = rowWith(acc, 3, "Bolt M16");
-    expect(bolt.getCell(6).value).toBe(100);
-    expect(bolt.getCell(7).value).toBe("pcs");
-    expect(bolt.getCell(9).value).toBe(12);
-  });
-
-  it("Overview: what to buy with weight, area, utilization and leftovers; plates and bars together", async () => {
-    const wb = await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }));
-    const ws = wb.getWorksheet("Overview")!;
-    const plate = rowWith(ws, 1, "sheet 2000x1000x10 · S235");
-    expect(plate.getCell(3).value).toBe(1);
-    expect(plate.getCell(4).value).toBe(157); // bought kg = 2 m² × 10 mm × 7.85
-    expect(plate.getCell(6).value).toBe(2); // bought area
-    expect(plate.getCell(8).value).toBe(10); // utilization %: 0.2 of 2 m²
-    const bar = rowWith(ws, 1, "FB50x10  L=6000 · S235");
-    expect(bar.getCell(4).value).toBe(23.55); // 6 m × 3.925 kg/m
-    expect(bar.getCell(6).value).toBe(0.72); // 6 m × 0.12 m²/m (flat bar worked out from its size)
-    expect(bar.getCell(7).value).toBe(0.6);
-    expect(bar.getCell(8).value).toBe(83.3);
-    // a section that is not in the reports' own short table is weighed and measured from the section library
-    const heb = profileWeightPerMeter("HEB 160");
-    expect(heb).toBe(42.6);
-    expect(profileAreaPerMeter("HEB 160") as number).toBeCloseTo(0.918, 2);
-    expect(profileWeightPerMeter("SHS 100x100x5") as number).toBeCloseTo(14.4, 0);
-    const total = rowWith(ws, 1, "TOTAL");
-    expect(total.getCell(3).value).toBe(2); // sheets + bars to buy
-    expect(total.getCell(4).value as number).toBeCloseTo(180.55, 0); // 157 + 23.55 kg
-  });
-
-  it("Overview: accessories with their counts, and the scrap — primary, and after reuse and sale — linked to Scrap & cost", async () => {
-    const wb = await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }));
-    const ov = wb.getWorksheet("Overview")!;
-    const bolt = rowWith(ov, 1, "Bolt M16");
-    expect(bolt.getCell(3).value).toBe("pcs");
-    expect(bolt.getCell(4).value).toBe(100); // how many
-    expect(bolt.getCell(5).value).toBe(12); // kg
-    // the scrap summary points at the TOTAL row of the Scrap & cost sheet, wherever that is
-    const sc = wb.getWorksheet("Scrap & cost")!;
-    const T = Number(rowWith(sc, 1, "TOTAL").number);
-    expect(T).toBe(costTotalRow(2));
-    const primary = rowWith(ov, 1, "Primary scrap (bought − used)");
-    const kg = primary.getCell(2).value as { formula: string; result: number };
-    expect(kg.formula).toBe(`'Scrap & cost'!G${T}-'Scrap & cost'!C${T}`);
-    expect(kg.result).toBeCloseTo(145.2, 0); // 180.55 bought − 35.3 used
-    const actual = rowWith(ov, 1, "Actual scrap (after reuse and sale)");
-    expect((actual.getCell(3).value as { formula: string }).formula).toBe(`'Scrap & cost'!U${T}`);
-    expect((actual.getCell(4).value as { formula: string }).formula).toBe(`'Scrap & cost'!T${T}-'Scrap & cost'!S${T}`);
-    expect(actual.getCell(2).value).toBeNull(); // a value, not a weight
-    expect((rowWith(ov, 1, "Sold as scrap (what is left)").getCell(4).value as { formula: string }).formula).toBe(`'Scrap & cost'!Q${T}`);
-  });
-
-  it("Scrap & cost looks like the approved sheet: banner, three bands, legend, frozen header", async () => {
-    const sc = (await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }))).getWorksheet("Scrap & cost")!;
-    expect(sc.getCell("A1").value).toBe("Scrap & Cost analysis");
-    expect(sc.getCell("A4").value).toBe("1 · What was used and bought");
-    expect(sc.getCell("F4").value).toBe("2 · Primary scrap and what can be reused");
-    expect(sc.getCell("P4").value).toBe("3 · Scrap sale and final result");
-    expect(String(sc.getCell("A3").value)).toContain("Blue = input you can edit");
-    expect(sc.getCell("A5").value).toBe("Item");
-    expect(sc.views[0]).toMatchObject({ state: "frozen", xSplit: 1, ySplit: 5 });
-    expect(sc.getCell("B6").font?.color?.argb).toBe("FF0000FF"); // data from the nest is blue (an input), formulas are black
-    expect(sc.getCell("I6").font?.color?.argb).toBe("FF000000");
-  });
-
-  it("Scrap & cost: the cost table with live formulas, plates 50 LE/kg and sections 55 LE/kg", async () => {
-    const ws = (await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }))).getWorksheet("Scrap & cost")!;
-    const head = rowWith(ws, 1, "Item");
-    expect(head.getCell(21).value).toBe("Actual Scrap");
-    const plate = ws.getRow(Number(head.number) + 1);
-    const bar = ws.getRow(Number(head.number) + 2);
-    expect(plate.getCell(7).value).toBe(157);
-    expect((plate.getCell(4).value as { result: number }).result).toBe(50);
-    expect((bar.getCell(4).value as { result: number }).result).toBe(55);
-    expect((plate.getCell(9).value as { formula: string }).formula).toBe(`C${plate.number}*D${plate.number}`);
-    expect((rowWith(ws, 1, "TOTAL").getCell(7).value as { result: number }).result).toBeCloseTo(157 + 23.55, 2);
-  });
-
-  it("Data of nested plates and bars", async () => {
-    const wb = await load(await buildReportCombined({ projectName: "P", partList, d2, d1 }));
-    const pl = wb.getWorksheet("Data - nested plates")!;
-    const mat = rowWith(pl, 1, "S235");
-    expect(mat.getCell(2).value).toBe(10);
-    expect(mat.getCell(3).value).toBe(1); // sheets used
-    const bars = wb.getWorksheet("Data - nested bars")!;
-    const t1 = rowOf(bars, "FB50x10", 1); // table 1: per profile and bar length
-    expect(t1.getCell(3).value).toBe(6000);
-    expect(t1.getCell(4).value).toBe(1);
-    expect(t1.getCell(9).value).toBeLessThan(1); // scrap %: the 0.99 m left is kept, not scrapped
-    const t2 = rowOf(bars, "FB50x10", 2); // table 2: one row per leftover length
-    expect(t2.getCell(3).value).toBe(6000);
-    expect(t2.getCell(4).value).toBe(1); // one bar gives it
-    expect(t2.getCell(5).value as number).toBeGreaterThan(900);
-    expect(t2.getCell(5).value as number).toBeLessThan(1000);
-    // nothing nested: the two nest tabs say so
-    const none = await load(await buildReportCombined({ partList }));
-    expect(JSON.stringify(none.getWorksheet("Data - nested plates")!.getSheetValues())).toContain("No 2D nest");
-    expect(JSON.stringify(none.getWorksheet("Data - nested bars")!.getSheetValues())).toContain("No 1D nest");
+    const formula = (sheet: string, ref: string) => (wb.getWorksheet(sheet)!.getCell(ref).value as ExcelJS.CellFormulaValue).formula;
+    expect(formula("Part list - Plates (2D)", "M6")).toBe("K6*L6");
+    expect(formula("Part list - Plates (2D)", "Q6")).toBe("P6*M6");
+    expect(formula("Scrap & cost", "K6")).toBe("IF(J6=0,0,1-F6/J6)");
+    expect(formula("Overview", "D7")).toBe("'Scrap & cost'!J6");
+    const ws = wb.getWorksheet("Part list - Plates (2D)")!;
+    let bolt = 0, title = 0, bars = 0;
+    ws.eachRow((row, i) => {
+      if (row.getCell(3).value === "Bolt M16") bolt = i;
+      if (row.getCell(1).value === "Part list — Accessories") title = i;
+      if (row.getCell(1).value === "Part list — Bars (1D)") bars = i;
+    });
+    expect(title).toBeGreaterThan(bars);
+    expect(bolt).toBeGreaterThan(title);
+    expect(formula("Part list - Plates (2D)", `J${bolt}`)).toBe(`H${bolt}*I${bolt}`);
   });
 });

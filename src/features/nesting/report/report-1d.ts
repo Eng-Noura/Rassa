@@ -64,6 +64,7 @@ export function rawRows1D(result: Result1D, S: Settings1D, weightPerMeter?: Reco
       const apm = areaPerMeterOf(e.kind, e.profile, areaPerMeter);
       return {
         kind: "1D" as const,
+        usedM: e.parts / 1000,
         source: `${e.profile}  L=${e.len}${e.material ? ` · ${e.material}` : ""}`,
         qty: e.qty,
         buyArea: apm == null ? null : round((total / 1000) * apm, 3),

@@ -1,7 +1,7 @@
 // Excel import for the Part List. The workbook is the Rassa template (public/templates/Rassa_Part_List_Template.xlsx):
 //   "2D Parts"    plates and flat patterns; the Shape column (Rectangle, Triangle, Trapezoid, Circle, Cone, Cylinder, Cylinder part, Arc)
 //                 decides which size columns count
-//   "1D Parts"    Hot Rolled sections and Pipes
+//   "1D Parts"    Hot Rolled sections, Pipes, Rods, Flat Bars and Square Bars
 //   "Accessories" bought-out items
 // This file is pure (no exceljs, no React): the dialog turns the workbook into plain `ExcelSheetData`, and everything below
 // works on that. All sizes in the sheet are mm (angles in degrees); the app stores metres, so they are converted here.
@@ -318,7 +318,24 @@ export function parseExcelParts(
           if (!(wall !== null && wall > 0) || !(length !== null && length > 0) || !((od !== null && od > 0) || (override !== null && override > 0))) { fail("Pipe needs OD, Wall Thk and Length"); continue; }
           if (length < 20) { fail("Length is under 20 mm - is it in metres? Use mm"); continue; }
           out.push({ ...base, body: { partType: "PIPE", thicknessMm: wall, areaFormula: override !== null && override > 0 ? fmt(override) : null, geometry: { od: (od ?? 1) / 1000, length: length / 1000 }, ...common }, problem: null });
-        } else fail(`Unknown type "${label}" (use Hot Rolled or Pipe)`);
+        } else if (type === "rod" || type === "flatbar" || type === "squarebar") {
+          // the "OD / Ø" column is the diameter, width or side; "Wall Thk" is the flat bar thickness
+          const size = num(cell(r, "od")), thk = num(cell(r, "wall"));
+          const need = type === "rod" ? "Rod needs Diameter and Length" : type === "flatbar" ? "Flat Bar needs Width, Thk and Length" : "Square Bar needs Side and Length";
+          if (!(size !== null && size > 0) || !(length !== null && length > 0) || (type === "flatbar" && !(thk !== null && thk > 0))) { fail(need); continue; }
+          if (length < 20) { fail("Length is under 20 mm - is it in metres? Use mm"); continue; }
+          if (type === "flatbar") {
+            // a flat bar is the app's plate that is cut to length in 1D Nesting
+            out.push({ ...base, body: { partType: "PLATE", thicknessMm: thk, areaFormula: null, geometry: { width: size / 1000, length: length / 1000, nestAs: "1D" }, ...common }, problem: null });
+          } else {
+            // solid bars, named so that 1D Nesting reads them as "Bar" ("Ø20", "20x20"); 7850 kg/m³
+            const rod = type === "rod";
+            const profile = rod ? `Ø${fmt(size)}` : `${fmt(size)}x${fmt(size)}`;
+            const weightPerMeter = Number(((rod ? Math.PI / 4 : 1) * size * size * 0.00785).toFixed(4));
+            const paintAreaPerMeter = ((rod ? Math.PI : 4) * size) / 1000;
+            out.push({ ...base, body: { partType: "HOT_ROLLED", thicknessMm: null, areaFormula: null, geometry: { profile, length: length / 1000, weightPerMeter, paintAreaPerMeter }, ...common }, problem: null });
+          }
+        } else fail(`Unknown type "${label}" (use Hot Rolled, Pipe, Rod, Flat Bar or Square Bar)`);
       } else {
         // Accessories: the "type" column is the Unit
         const unit = text(cell(r, "unit"));

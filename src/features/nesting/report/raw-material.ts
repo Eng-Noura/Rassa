@@ -28,6 +28,11 @@ export interface RawRow {
   /** 1D only: profile / material / stock bar length (mm) of this source, and the distinct leftover lengths kept from its bars. */
   profile?: string;
   material?: string;
+  /** 2D: thickness and sheet size (mm). 1D: metres of bar that end up in parts. */
+  th?: number;
+  sw?: number;
+  sh?: number;
+  usedM?: number;
   barLen?: number;
   remnants?: { len: number; count: number }[];
   /** LE per kg when the price is known from the nest itself (1D bar cost); otherwise the plate / section cost per ton assumption is used. */
