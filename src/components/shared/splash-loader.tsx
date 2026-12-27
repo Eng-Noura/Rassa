@@ -51,15 +51,15 @@ export function SplashLoader() {
         pointerEvents: phase === "fade" ? "none" : "auto",
       }}
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src="/atec-apic-logo.png"
-        alt="ATEC APIC — Engineering Solutions Together"
-        className="splash-logo w-[min(80vw,520px)] h-auto select-none"
-        draggable={false}
-      />
-      <div className="splash-bar h-1 w-[min(60vw,260px)] overflow-hidden rounded-full bg-slate-200">
-        <div className="splash-bar-fill h-full rounded-full bg-[#0a2a5e]" />
+      <div className="splash-stage relative w-[min(84vw,520px)]">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/rassa-logo.png" alt="Rassa Nesting Solutions" className="splash-logo block h-auto w-full select-none" draggable={false} />
+        <span aria-hidden className="splash-beam" />
+      </div>
+      <div aria-hidden className="relative h-[3px] w-[min(60vw,260px)] rounded-full bg-slate-200">
+        <div className="splash-bar-fill relative h-full rounded-full bg-[#0a2a5e]">
+          <span className="splash-spark" />
+        </div>
       </div>
     </div>
   );

@@ -19,6 +19,7 @@ import { pieceColor, renderBarPng } from "../report/draw-1d";
 import { register1D } from "../report/report-store";
 import type { Report1DInput } from "../report/report-1d";
 import { OptimizeProgress } from "../nest-boost/optimize-progress";
+import { consumeUse } from "@/features/billing/consume-use";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -660,6 +661,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
     setConfirmReset(false);
   };
 
+  const chargingRef = React.useRef(false);
   const start = async () => {
     if (running) return;
     const S: Settings1D = {
@@ -701,6 +703,12 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
       setStatus(`The stock lengths are far shorter than the parts (${totalSegs.toLocaleString()} pieces would be cut). Check the bar lengths in the Stock tab.`);
       return;
     }
+    // one run = one use; the ref stops a double click from being counted twice
+    if (chargingRef.current) return;
+    chargingRef.current = true;
+    const allowed = await consumeUse();
+    chargingRef.current = false;
+    if (!allowed) return;
     // The pop-up shows the real progress; a tiny nest finishes in a blink, so it stays up for at least MIN_MS
     // (the bar fills over that time) instead of flashing and going away.
     const MIN_MS = 700;

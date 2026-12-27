@@ -35,6 +35,7 @@ import { deletePartsInOrder } from "@/features/takeoff/delete-parts";
 import { showUndoToast } from "@/features/takeoff/undo-delete";
 import { PresenceBanner, useNestPresence } from "../use-nest-presence";
 import { OptimizeProgress } from "./optimize-progress";
+import { consumeUse } from "@/features/billing/consume-use";
 import {
 resizeGroup,buildDxf,
 cancelGroupDrag,
@@ -197,6 +198,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
   const selRef = React.useRef<Sel | null>(null);
   const runRef = React.useRef(0);
+  const chargingRef = React.useRef(false);
   const stopRef = React.useRef(false);
   const boxRef = React.useRef<HTMLDivElement>(null);
   const [width, setWidth] = React.useState(600);
@@ -754,6 +756,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       setStatus("Check the sheet settings (length, width, margin, spacing).");
       return;
     }
+    // one run = one use; the ref stops a double click from being counted twice
+    if (chargingRef.current) return;
+    chargingRef.current = true;
+    const allowed = await consumeUse();
+    chargingRef.current = false;
+    if (!allowed) return;
     setActiveNestId(null);
     const my = ++runRef.current;
     stopRef.current = false;

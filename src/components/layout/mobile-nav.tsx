@@ -16,8 +16,8 @@ export function MobileNav({ role, open, onOpenChange }: { role: Role; open: bool
         <SidebarBackdrop />
         <div className="relative flex h-16 items-center gap-2.5 px-5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo-icon.png" alt="SteelFlow" className="h-8 w-8 shrink-0 object-contain" />
-          <p className="text-sm font-semibold text-white">SteelFlow</p>
+          <img src="/rassa-icon.png" alt="Rassa" className="h-9 w-9 shrink-0 rounded-lg bg-white object-contain p-0.5" />
+          <p className="text-sm font-semibold text-white">Rassa</p>
         </div>
         <div className="relative"><ProjectPicker /></div>
         <nav className="relative space-y-1 p-3">

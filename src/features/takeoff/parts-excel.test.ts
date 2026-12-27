@@ -9,7 +9,7 @@ import { buildSectionLibrary, findSection } from "@/server/calc/steel-sections";
 
 // The template people download is EMPTY. The tests that need real rows read this copy of it, which still has the example rows.
 const TEMPLATE = path.resolve(__dirname, "__fixtures__/SteelFlow_Part_List_Example.xlsx");
-const SHIPPED = path.resolve(__dirname, "../../../public/templates/SteelFlow_Part_List_Template.xlsx");
+const SHIPPED = path.resolve(__dirname, "../../../public/templates/Rassa_Part_List_Template.xlsx");
 const near = (a: number, b: number, tol = 1e-6) => expect(Math.abs(a - b)).toBeLessThan(tol);
 
 describe("the shipped template", () => {

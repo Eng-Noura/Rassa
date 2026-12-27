@@ -64,7 +64,7 @@ export function UserForm({
           </div>
           <div className="space-y-1.5">
             <Label>Email</Label>
-            <Input type="email" {...register("email", { required: true })} placeholder="user@steelflow.com" />
+            <Input type="email" {...register("email", { required: true })} placeholder="user@example.com" />
           </div>
           <div className="space-y-1.5">
             <Label>{isEdit ? "New Password (optional)" : "Password"}</Label>

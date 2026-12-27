@@ -1,4 +1,4 @@
-// Excel import for the Part List. The workbook is the SteelFlow template (public/templates/SteelFlow_Part_List_Template.xlsx):
+// Excel import for the Part List. The workbook is the Rassa template (public/templates/Rassa_Part_List_Template.xlsx):
 //   "2D Parts"    plates and flat patterns; the Shape column (Rectangle, Triangle, Trapezoid, Circle, Cone, Cylinder, Cylinder part, Arc)
 //                 decides which size columns count
 //   "1D Parts"    Hot Rolled sections and Pipes
@@ -243,7 +243,7 @@ export function parseExcelParts(
     const kind: ExcelRow["kind"] | null = /^\s*2d/i.test(sh.name) ? "2D" : /^\s*1d/i.test(sh.name) ? "1D" : /^\s*acc/i.test(sh.name) ? "ACC" : null;
     if (!kind) continue;
     const head = mapHeader(sh.rows);
-    if (!head) { warnings.push(`Sheet "${sh.name}": the header row was not found (it needs Assembly and Part No. / Description columns). Use the SteelFlow template.`); continue; }
+    if (!head) { warnings.push(`Sheet "${sh.name}": the header row was not found (it needs Assembly and Part No. / Description columns). Use the Rassa template.`); continue; }
     sheetsRead.push(sh.name);
     const { col, headerRow } = head;
     // kg / m and paint area are formulas in the template (they come from its Sections sheet): a formula that came out empty is stored by Excel
@@ -333,7 +333,7 @@ export function parseExcelParts(
   const setsOf = new Map<string, Set<number>>();
   for (const r of out) if (r.assembly && r.sets !== null) setsOf.set(r.assembly.toLowerCase(), (setsOf.get(r.assembly.toLowerCase()) ?? new Set()).add(r.sets));
   for (const [code, set] of setsOf) if (set.size > 1) warnings.push(`Assembly "${code}" has different Sets in different rows (${[...set].join(", ")}). The first one is used.`);
-  if (!sheetsRead.length) warnings.push('No "2D Parts", "1D Parts" or "Accessories" sheet was found. Use the SteelFlow template.');
+  if (!sheetsRead.length) warnings.push('No "2D Parts", "1D Parts" or "Accessories" sheet was found. Use the Rassa template.');
   return { rows: out, warnings, sheetsRead };
 }
 

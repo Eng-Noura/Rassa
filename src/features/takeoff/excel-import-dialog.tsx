@@ -14,7 +14,7 @@ import { readExcelSheets } from "./parts-excel-reader";
 import { useTakeoffProject } from "./project-context";
 import { describeSend, sendImportedToNesting, type ImportedPart } from "./send-imported-to-nesting";
 
-export const EXCEL_TEMPLATE_URL = "/templates/SteelFlow_Part_List_Template.xlsx";
+export const EXCEL_TEMPLATE_URL = "/templates/Rassa_Part_List_Template.xlsx";
 
 interface Row extends ExcelRow {
   key: string;
@@ -71,7 +71,7 @@ export function ExcelImportDialog({
   }, [open, initialFile]);
 
   async function addFile(file: File) {
-    if (!/\.xlsx$/i.test(file.name)) { toast.error("Please choose an .xlsx file (the SteelFlow template)"); return; }
+    if (!/\.xlsx$/i.test(file.name)) { toast.error("Please choose an .xlsx file (the Rassa template)"); return; }
     setReading(true);
     try {
       const res = parseExcelParts(await readExcelSheets(await file.arrayBuffer()), (p) => sections.find(p));
@@ -185,7 +185,7 @@ export function ExcelImportDialog({
 
         <div className="flex flex-wrap items-center gap-3">
           <Button asChild variant="outline" size="sm">
-            <a href={EXCEL_TEMPLATE_URL} download="SteelFlow_Part_List_Template.xlsx"><Download className="h-4 w-4" /> Download Excel template</a>
+            <a href={EXCEL_TEMPLATE_URL} download="Rassa_Part_List_Template.xlsx"><Download className="h-4 w-4" /> Download Excel template</a>
           </Button>
           <span className="text-xs text-muted-foreground">Sizes in mm. In 2D Parts pick the Shape (Rectangle, Triangle, Trapezoid, Circle, Cone, Cylinder, Cylinder part, Arc) and fill the columns that stay open.</span>
         </div>

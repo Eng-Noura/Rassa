@@ -10,6 +10,7 @@ import type { Role } from "@prisma/client";
 
 const SUBTITLES: Record<string, string> = {
   "/projects": "Your nesting projects",
+  "/billing": "Your plan and payments",
   "/users": "Manage platform users and access",
 };
 
@@ -50,7 +51,7 @@ export function AppShell({
   const pathname = usePathname();
   const current = activeNavHref(pathname, useSearchParams().get("view"));
   const activeItem = NAV_ITEMS.find((i) => i.href === current);
-  const title = pathname.startsWith("/takeoff/pricing") ? "Pricing" : activeItem?.label ?? "SteelFlow";
+  const title = pathname.startsWith("/takeoff/pricing") ? "Pricing" : activeItem?.label ?? "Rassa";
   const subtitle = activeItem ? SUBTITLES[activeItem.href] : undefined;
 
   return (

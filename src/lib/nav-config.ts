@@ -1,4 +1,4 @@
-import { FolderKanban, UserCog, Ruler, Layers, ListTree } from "lucide-react";
+import { FolderKanban, UserCog, Ruler, Layers, ListTree, CreditCard } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Role } from "@prisma/client";
 
@@ -14,6 +14,7 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Part List", href: "/takeoff", icon: ListTree },
   { label: "2D Nesting", href: "/takeoff/nesting", icon: Layers },
   { label: "1D Nesting", href: "/takeoff/nesting?view=1d", icon: Ruler },
+  { label: "Subscription", href: "/billing", icon: CreditCard },
   { label: "Users", href: "/users", icon: UserCog, roles: ["ADMIN"] },
 ];
 

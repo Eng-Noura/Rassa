@@ -1,3 +1,4 @@
+import { requireAccess } from "@/server/billing/service";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { createAutoNestingProject } from "@/server/services/nesting-workspace.service";
@@ -6,6 +7,8 @@ import { createAutoNestingProject } from "@/server/services/nesting-workspace.se
 export async function POST(req: NextRequest) {
   const { session, res } = await requirePermission("projects.create");
   if (res) return res;
+  const unpaid = await requireAccess(session!.user.id);
+  if (unpaid) return unpaid;
   const body = await req.json().catch(() => ({}));
   const stamp = typeof body?.stamp === "string" ? body.stamp : undefined;
   const name = typeof body?.name === "string" ? body.name : undefined;

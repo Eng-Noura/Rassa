@@ -30,7 +30,7 @@ export default auth((req) => {
 
 export const config = {
   // Skip auth for API routes, Next internals, uploads and any static file in /public (logo, images, fonts...).
-  // Without the file-extension rule, /atec-apic-logo.png etc. were redirected to /login for logged-out visitors,
+  // Without the file-extension rule, /rassa-logo.png etc. were redirected to /login for logged-out visitors,
   // so the splash/login logo showed as a broken image on first open.
   matcher: ["/((?!api|_next/static|_next/image|favicon.ico|uploads|.*\\.(?:png|jpg|jpeg|gif|svg|webp|avif|ico|woff2?|ttf|otf|txt|xml|json|webmanifest)$).*)"],
 };

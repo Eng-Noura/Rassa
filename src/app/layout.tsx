@@ -5,8 +5,8 @@ import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SteelFlow ERP — Core Platform",
-  description: "SteelFlow ERP Phase 1: projects, customers, documents & reporting foundation.",
+  title: "Rassa Nesting Solutions",
+  description: "Rassa: 2D and 1D nesting, part lists and pricing.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

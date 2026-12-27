@@ -456,7 +456,7 @@ function SubcontractorTab({ draft, result, edit, dis, ask, ix }: StageProps) {
   const set = (id: string, p: Partial<EstSubcontract>) => edit((d) => ({ ...d, subcontracts: d.subcontracts.map((s) => (s.id === id ? { ...s, ...p } : s)) }));
   return (
     <>
-      <Info>Processes APIC cannot perform in-house and must outsource. Costs here are kept separate from internal manufacturing.</Info>
+      <Info>Processes your company cannot perform in-house and must outsource. Costs here are kept separate from internal manufacturing.</Info>
       {draft.subcontracts.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">No subcontractor services yet.</div> : (
         <TableWrap>
           <thead className="border-b bg-secondary/50"><tr><Th>Service / Process</Th><Th>Subcontractor</Th><Th>Unit</Th><Th right>Quantity</Th><Th right>Unit Price</Th><Th right>Total Cost</Th><Th>Notes</Th><Th /></tr></thead>

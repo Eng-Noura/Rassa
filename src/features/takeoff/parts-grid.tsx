@@ -429,7 +429,7 @@ export function PartsGrid({
                     <DropdownMenuSeparator />
                     <DropdownMenuLabel>Templates</DropdownMenuLabel>
                     <DropdownMenuItem asChild>
-                      <a href={EXCEL_TEMPLATE_URL} download="SteelFlow_Part_List_Template.xlsx"><Download className="h-3.5 w-3.5" /> Download Part List template (Excel)</a>
+                      <a href={EXCEL_TEMPLATE_URL} download="Rassa_Part_List_Template.xlsx"><Download className="h-3.5 w-3.5" /> Download Part List template (Excel)</a>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={downloadCsvTemplate}><Download className="h-3.5 w-3.5" /> Download Part List template (CSV)</DropdownMenuItem>
                   </DropdownMenuContent>

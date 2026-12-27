@@ -66,6 +66,10 @@ model User {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
+  freeUsesUsed    Int              @default(0)
+  paidUntil       DateTime?
+  paymentRequests PaymentRequest[]
+
   createdProjects       Project[]          @relation("ProjectCreatedBy")
   activityLogs          ActivityLog[]
   scopeItems            ScopeItem[]        @relation("ScopeItemCreatedBy")
@@ -1368,4 +1372,52 @@ model PartSegment {
 
   @@unique([segmentationId, segmentNo])
   @@map("part_segments")
+}
+
+// ----------------------------------------------------------------------------
+// Subscription
+// ----------------------------------------------------------------------------
+
+enum CouponKind {
+  PERCENT
+  AMOUNT
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Coupon {
+  id        String     @id @default(cuid())
+  code      String     @unique
+  kind      CouponKind
+  value     Int
+  maxUses   Int?
+  expiresAt DateTime?
+  active    Boolean    @default(true)
+  createdAt DateTime   @default(now())
+
+  requests PaymentRequest[]
+
+  @@map("coupons")
+}
+
+model PaymentRequest {
+  id        String        @id @default(cuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  couponId  String?
+  coupon    Coupon?       @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  amountEgp Int
+  reference String
+  status    PaymentStatus @default(PENDING)
+  createdAt DateTime      @default(now())
+  decidedAt DateTime?
+
+  @@index([userId])
+  @@index([status])
+  @@index([couponId])
+  @@map("payment_requests")
 }

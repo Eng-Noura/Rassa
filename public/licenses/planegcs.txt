@@ -1,4 +1,4 @@
-SteelFlow uses @salusoft89/planegcs 1.3.0 (FreeCAD PlaneGCS compiled to WebAssembly), unmodified.
+Rassa uses @salusoft89/planegcs 1.3.0 (FreeCAD PlaneGCS compiled to WebAssembly), unmodified.
 Source code: https://github.com/Salusoft89/planegcs
 Licence: LGPL-2.0-or-later, full text below.
 

@@ -21,9 +21,9 @@ export function Sidebar({ role, collapsed, open = true }: { role: Role; collapse
       {!collapsed && <SidebarBackdrop />}
       <Link href="/projects" title="Projects" className="relative flex h-16 items-center gap-2.5 px-5">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/logo-icon.png" alt="SteelFlow" className="h-8 w-8 shrink-0 object-contain" />
+        <img src="/rassa-icon.png" alt="Rassa" className="h-9 w-9 shrink-0 rounded-lg bg-white object-contain p-0.5" />
         {!collapsed && (
-          <p className="text-sm font-semibold text-white">SteelFlow</p>
+          <p className="text-sm font-semibold text-white">Rassa</p>
         )}
       </Link>
 

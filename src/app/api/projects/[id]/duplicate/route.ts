@@ -1,3 +1,4 @@
+import { requireAccess } from "@/server/billing/service";
 import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
@@ -9,6 +10,8 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function POST(req: NextRequest, { params }: Ctx) {
   const { session, res } = await requirePermission("projects.create");
   if (res) return res;
+  const unpaid = await requireAccess(session!.user.id);
+  if (unpaid) return unpaid;
   const { id } = await params;
   const denied = await requireOwner(id, session!.user.id);
   if (denied) return denied;

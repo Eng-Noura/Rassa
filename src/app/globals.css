@@ -122,14 +122,39 @@ body {
   background: transparent;
 }
 
-/* ── Splash loader ── */
-@keyframes splash-pop {
-  from { opacity: 0; transform: scale(0.94); }
-  to { opacity: 1; transform: scale(1); }
+/* ── Splash loader: a laser pass reveals the logo, then the progress line is cut with a spark at its tip ── */
+@keyframes splash-reveal {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes splash-beam {
+  0% { left: 0; opacity: 1; }
+  90% { opacity: 1; }
+  100% { left: 100%; opacity: 0; }
 }
 @keyframes splash-progress {
   from { width: 0%; }
   to { width: 100%; }
 }
-.splash-logo { animation: splash-pop 0.7s ease-out both; }
+@keyframes splash-flicker {
+  from { transform: translate(50%, -50%) scale(0.75) rotate(0deg); }
+  to { transform: translate(50%, -50%) scale(1.15) rotate(45deg); }
+}
+.splash-logo { animation: splash-reveal 1.4s cubic-bezier(0.45, 0, 0.35, 1) both; }
+.splash-beam {
+  position: absolute; top: 4%; bottom: 4%; width: 2px; margin-left: -1px;
+  background: linear-gradient(transparent, #ff8a1f 30%, #ffd27a 50%, #ff8a1f 70%, transparent);
+  box-shadow: 0 0 14px 3px rgb(255 138 31 / 0.55);
+  animation: splash-beam 1.4s cubic-bezier(0.45, 0, 0.35, 1) both;
+}
 .splash-bar-fill { animation: splash-progress 3s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+.splash-spark {
+  position: absolute; right: 0; top: 50%; width: 16px; height: 16px;
+  background: radial-gradient(circle, #fff 0 12%, #ffb23f 25%, #ff7a00 45%, transparent 70%);
+  clip-path: polygon(50% 0, 58% 40%, 100% 50%, 58% 60%, 50% 100%, 42% 60%, 0 50%, 42% 40%);
+  animation: splash-flicker 0.18s linear infinite alternate;
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-logo, .splash-spark { animation: none; }
+  .splash-beam { display: none; }
+}
