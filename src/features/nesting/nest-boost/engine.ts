@@ -1907,7 +1907,7 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
           if (cap > 0) {
             cap--;
             const b = rotBox(g, r);
-            const sh: Sheet = { items: [{ g, rot: r, x: (Ss.W - b.w) / 2, y: (Ss.H - b.h) / 2 }], th, material, used: 0, solo: true };
+            const sh: Sheet = { items: [{ g, rot: r, x: 0, y: 0 }], th, material, used: 0, solo: true };
             stamp(sh);
             done.push(sh);
           } else next.push(g);
@@ -1992,7 +1992,7 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       }
       const b = rotBox(g, r);
       const sh: Sheet = {
-        items: [{ g, rot: r, x: (S.W - b.w) / 2, y: (S.H - b.h) / 2 }],
+        items: [{ g, rot: r, x: 0, y: 0 }],
         th,
         material,
         used: 0,
@@ -2412,8 +2412,38 @@ function tryPos(sel: Sel, S0: Settings, x: number, y: number) {
   }
   return true;
 }
+/**
+ * How far something spanning lo…hi may move along one side of a sheet: up to the margin when it fits inside the margins,
+ * otherwise up to the raw edge. In whole grid cells when `cell` is given. A shape longer than the sheet is left alone.
+ */
+function stopAtEdges(move: number, lo: number, hi: number, size: number, mg: number, cell = 0): number {
+  const margin = hi - lo <= size - 2 * mg + 0.01 ? mg : 0;
+  let min = margin - lo, max = size - margin - hi;
+  if (cell) {
+    min = Math.ceil(min / cell - 1e-6) * cell;
+    max = Math.floor(max / cell + 1e-6) * cell;
+  }
+  return min > max ? move : Math.min(max, Math.max(min, move));
+}
+
 export function moveTo(sel: Sel, S0: Settings, tx: number, ty: number) {
   const S = effS(sel.sh, S0);
+  if (!inGhost(sel)) {
+    // the pointer may leave the sheet; the part does not
+    const b = bbox(sides(sel.it).o);
+    const mg = mgOf(sel.sh, S);
+    tx = sel.it.x + stopAtEdges(tx - sel.it.x, b[0], b[2], sel.sh.W ?? S.W, mg);
+    ty = sel.it.y + stopAtEdges(ty - sel.it.y, b[1], b[3], sel.sh.H ?? S.H, mg);
+    if (!sel.bad) {
+      // land on the last grid position inside the margin, not the nearest one, which may be just outside it
+      const grid = (t: number, at: number, lo: number, hi: number, size: number) => {
+        const v = snapV(S, t);
+        return v + (lo - at) < mg - 0.01 ? v + S.cell : v + (hi - at) > size - mg + 0.01 ? v - S.cell : v;
+      };
+      tx = grid(tx, sel.it.x, b[0], b[2], sel.sh.W ?? S.W);
+      ty = grid(ty, sel.it.y, b[1], b[3], sel.sh.H ?? S.H);
+    }
+  }
   if (sel.bad) {
     // The part is currently in an invalid spot (forced rotation): let it move
     // freely so it can be dragged out; it becomes normal again once it is valid.
@@ -2619,8 +2649,10 @@ export function moveGroup(ms: MultiSel, S0: Settings, dx: number, dy: number) {
       it.y = d.base[i][1] + cy * c;
     });
   };
-  const tx = Math.round(dx / c);
-  const ty = Math.round(dy / c);
+  const mg = mgOf(ms.sh, S);
+  const side = (move: number, i: 0 | 1, size: number) => stopAtEdges(move, Math.min(...d.obb.map((b) => b[i])), Math.max(...d.obb.map((b) => b[i + 2])), size, mg, c);
+  const tx = Math.round(side(dx, 0, ms.sh.W ?? S.W) / c);
+  const ty = Math.round(side(dy, 1, ms.sh.H ?? S.H) / c);
   if (d.bad) {
     apply(tx, ty);
     d.bad = groupBad(ms, S, tx * c, ty * c);
