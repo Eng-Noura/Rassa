@@ -2,7 +2,7 @@
 import * as React from "react";
 import { useImportMode } from "../import-mode-dialog";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, Shapes, SlidersHorizontal, Trash2, TriangleAlert, Undo2, Upload } from "lucide-react";
+import { Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { useTakeoffProject } from "@/features/takeoff/project-context";
 import { Button } from "@/components/ui/button";
@@ -22,11 +22,14 @@ import { remnantLines } from "./remnants";
 import { buildMaterialRequests, toMaterialPayload, type MaterialRequestLine, type RequestUnit } from "./material-requests";
 import { EmptyPanel, KpiTile, PaneTabs, Panel, stepStates, WorkflowStepper, WorkspaceHeader, type WorkflowStep } from "../ui/workspace-ui";
 import { classifyAll, type FitResult } from "../segmentation/fit";
-import { SegmentDialog } from "../segmentation/segment-dialog";
+import { SegmentTool } from "../segmentation/segment-tool";
 import { childrenOf, commitSegmentation, expandRemoval, patchGroup, removeSegmentation } from "../segmentation/commit";
 import type { Plan } from "../segmentation/planner";
 import { decodeSnapshot, encodeSnapshot } from "./persist";
 import { AutosaveBadge, useNestingAutosave } from "../use-nesting-autosave";
+import { useEditLinkedPart } from "../edit-linked-part";
+import { deletePartsInOrder } from "@/features/takeoff/delete-parts";
+import { showUndoToast } from "@/features/takeoff/undo-delete";
 import { PresenceBanner, useNestPresence } from "../use-nest-presence";
 import { OptimizeProgress } from "./optimize-progress";
 import {
@@ -79,7 +82,7 @@ const DEFAULT_MSG =
   "SolidWorks: export the flat pattern / drawing to DXF (File → Save As → DXF). .sldprt can't be read directly.";
 
 export function NestBoost({ active = true }: { active?: boolean } = {}) {
-  const { projectId, nestingQueue, clearNestingQueue, ensureWorkspace, consumeFresh, workspaceId, workspaceLabel } = useTakeoffProject();
+  const { projectId, nestingQueue, clearNestingQueue, workspaceId, workspaceLabel } = useTakeoffProject();
   // Rows added / increased by the last import, highlighted in the parts table for a few seconds.
   const [newIds, setNewIds] = React.useState<Set<number>>(new Set());
   // Filters of the "Parts & quantities" list ("" = no filter on that column)
@@ -301,7 +304,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   };
 
   const fileImport = useNestImport({
-    groupsRef, counters, units, cfg, setCfg, resS, resultRef, workspaceId, ensureWorkspace, askImportMode: importMode.ask,
+    groupsRef, counters, units, cfg, setCfg, resS, resultRef, askImportMode: importMode.ask,
     readSettings, manualResult, setG, setMsg, clearGroups, flashRows, bump,
   });
   const { importing, importFromProject } = usePartListImport({
@@ -447,7 +450,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     flashRows([id]);
   };
 
-  const manual = useManualPart({ groupsRef, counters, workspaceId, ensureWorkspace, setG, setMsg, flashRows });
+  const manual = useManualPart({ groupsRef, counters, setG, setMsg, flashRows });
 
   const removeParts = (requested: number[]) => {
     const { ids, blocked } = expandRemoval(groupsRef.current, requested);
@@ -464,6 +467,26 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         ? `Part #${snText(gone[0])} (${gone[0].name}) removed. Press Optimize to re-nest.`
         : `${gone.length} parts removed. Press Optimize to re-nest.`,
     );
+  };
+
+  /** The person's "Remove": a row that came from the Part List deletes that part from the project (Trash + Undo). */
+  const deleteParts = async (requested: number[]) => {
+    const { ids } = expandRemoval(groupsRef.current, requested);
+    const drop = new Set(ids);
+    const partIds = groupsRef.current.flatMap((g) => (drop.has(g.id) && g.partId ? [g.partId] : []));
+    if (!partIds.length) return removeParts(requested);
+    if (!(await autosaveRef.current?.saveNow())) {
+      toast.error("Your latest changes are not saved yet — nothing was deleted");
+      return;
+    }
+    const r = await deletePartsInOrder(partIds);
+    if (r.error) toast.error(r.error);
+    await autosaveRef.current?.refresh();
+    if (r.deleted.length) showUndoToast(`${r.deleted.length} part(s) deleted from the project`, workspaceId, r.undoIds, () => {});
+    // what is still listed: rows that exist only in the nest, or that the server could not take out
+    const deleted = new Set(r.deleted);
+    const left = requested.filter((id) => groupsRef.current.some((g) => g.id === id && (!g.partId || deleted.has(g.partId))));
+    if (left.length) removeParts(left);
   };
 
   /** "Approve" in the Segment dialog: the pieces become parts of the nest, the original stays as "Segmented". */
@@ -849,7 +872,6 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     kind: "2D",
     workspaceId,
     active,
-    consumeFresh,
     capture: () =>
       encodeSnapshot({
         cfg, units, groups: groupsRef.current, counters: counters.current, savedSeq: savedSeq.current,
@@ -1236,27 +1258,38 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   // only the selected parts that are on screen are acted on, so a hidden row is never removed by accident
   const checkedVis = visible.filter((g) => checked.has(g.id)).map((g) => g.id);
 
+  const editPart = useEditLinkedPart(workspaceId, autosaveRef);
+  /** A row from the Part List is not edited here: its values open the Part List's own edit dialog. */
+  const isLinked = (g: Group) => !!g.partId;
+  const linkedValue = (g: Group, v: React.ReactNode) => (
+    <button type="button" className="min-w-12 rounded px-2 py-1 text-left text-sm tabular-nums underline decoration-dotted underline-offset-4 hover:bg-muted" title="From the Part List — click to edit the part" onClick={() => editPart.open(g.partId!)}>
+      {v}
+    </button>
+  );
+  const sizeInput = (g: Group, which: "w" | "h", label: string) =>
+    isLinked(g) ? linkedValue(g, Math.round(g[which] * 100) / 100) : <DimInput label={label} value={g[which]} onCommit={(v) => sizeGroup(g, which, v)} />;
+
   /** A piece of a segmented part: its quantity / thickness / material come from the original. */
   const inherited = (v: React.ReactNode) => (
     <span className="inline-block min-w-12 px-2 text-sm tabular-nums text-muted-foreground" title="Same as the original part — change it there">
       {v}
     </span>
   );
-  const thInput = (g: Group) => g.seg?.role === "child" ? inherited(g.th || "—") : (
+  const thInput = (g: Group) => g.seg?.role === "child" ? inherited(g.th || "—") : isLinked(g) ? linkedValue(g, g.th || "—") : (
     <Input
       type="number" min={0} step="any" placeholder="mm" className="h-8 w-full min-w-16 md:w-20"
       value={g.th || ""}
       onChange={(e) => updateGroup(g.id, { th: Number(e.target.value) || 0 })}
     />
   );
-  const matInput = (g: Group) => g.seg?.role === "child" ? inherited(g.material || "—") : (
+  const matInput = (g: Group) => g.seg?.role === "child" ? inherited(g.material || "—") : isLinked(g) ? linkedValue(g, g.material || "—") : (
     <Input
       type="text" placeholder="e.g. S235" className="h-8 w-full min-w-20 md:w-24"
       value={g.material || ""}
       onChange={(e) => updateGroup(g.id, { material: e.target.value })}
     />
   );
-  const qtyInput = (g: Group) => g.seg?.role === "child" ? inherited(g.qty) : (
+  const qtyInput = (g: Group) => g.seg?.role === "child" ? inherited(g.qty) : isLinked(g) ? linkedValue(g, g.qty) : (
     <Input
       type="number" min={0} className="h-8 w-full min-w-16 md:w-20" value={g.qty}
       onChange={(e) => updateGroup(g.id, { qty: Math.max(0, Number(e.target.value) | 0) })}
@@ -1463,7 +1496,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button><Download /> Export <ChevronDown /></Button>
+                <Button variant={canExport ? "default" : "outline"}><Download /> Export <ChevronDown /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-60">
                 <DropdownMenuItem disabled={!canExport} onSelect={() => exportDxf()}>
@@ -1490,49 +1523,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   label: "1 · Import parts",
                   content: (
                     <div>
-          {!workspaceId && (
-            <p className="mb-3 rounded-lg bg-muted/40 p-2 text-xs text-muted-foreground">No project needed — importing a DXF starts a standalone nest, saved to your history (name + date) and auto-saved. Use “Assign to project” above whenever you want to link it to a project.</p>
-          )}
-          <label
-            className="flex cursor-pointer flex-col items-center gap-1 rounded-lg border-2 border-dashed border-border p-5 text-center text-sm text-muted-foreground hover:bg-secondary"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              fileImport.handleFiles(Array.from(e.dataTransfer.files).filter((f) => /\.dxf$/i.test(f.name)));
-            }}
-          >
-            <Upload className="h-5 w-5" />
-            Drop DXF files here or click
-            <input
-              type="file"
-              accept=".dxf"
-              multiple
-              hidden
-              onChange={(e) => {
-                const fs = Array.from(e.target.files ?? []);
-                e.target.value = ""; // allow re-importing the same file after a reset
-                fileImport.handleFiles(fs);
-              }}
-            />
-          </label>
-          <p className="mb-1.5 mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Other ways to add parts</p>
           <div className="space-y-3">
-            <label className={`${importRowCls("blue")} cursor-pointer`} title="Load a nest DXF exported from here: the parts go into the list and the sheets are rebuilt as drawn">
-              <ImportRowBody tone="blue" icon={<Layers className="h-5 w-5" />} title="Import nest DXF" hint="A nest exported from here: sheets + parts" />
-              <input
-                type="file"
-                accept=".dxf"
-                hidden
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = "";
-                  if (f) void fileImport.handleNestFile(f);
-                }}
-              />
-            </label>
-            <button type="button" className={importRowCls("teal")} onClick={() => manual.setManualOpen(true)} title="Type a part in: rectangle, triangle, trapezoid, circle, a flattened cone / cylinder / cylinder part or an arc strip">
-              <ImportRowBody tone="teal" icon={<Shapes className="h-5 w-5" />} title="Add part by dimensions" hint="Type a rectangle, triangle, trapezoid, circle, cone, cylinder, cylinder part or arc" />
-            </button>
             <button
               type="button"
               className={importRowCls("violet")}
@@ -1547,14 +1538,6 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                 hint={projectId ? "Every plate of the selected project" : "Select a project above to enable this"}
               />
             </button>
-          </div>
-          <div className="mt-4 border-t border-border pt-3">
-            <Field label="Drawing units (manual uploads only)">
-              <select className={selectCls} value={units} onChange={(e) => setUnits(e.target.value)}>
-                <option value="1">mm</option>
-                <option value="25.4">inch</option>
-              </select>
-            </Field>
           </div>
           <p className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{msg}</p>
                     </div>
@@ -1668,15 +1651,14 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                     <Button onClick={() => runMain()} disabled={running}><Layers /> Optimize nest</Button>
                   ) : (
                     <>
-                      <Button onClick={() => setRailTab("import")}><Upload /> Import DXF</Button>
-                      <Button variant="outline" onClick={() => manual.setManualOpen(true)}><Shapes /> Add part by dimensions</Button>
+                      <Button onClick={() => importFromProject()} disabled={!projectId || importing}><FolderInput /> Import plates from Part List</Button>
                     </>
                   )
                 }
               >
                 {groups.length
                   ? "Press Optimize nest — or press a part in the table (“Left / place by hand”) and drop it on a sheet to nest it by hand."
-                  : "Import DXF files, add a part by its dimensions or take the plates of a project. Then press Optimize nest — or nest the parts by hand."}
+                  : "Add your parts in the Part List, then import the plates here. Then press Optimize nest — or nest the parts by hand."}
               </EmptyPanel>
             ) : (
               result.sheets.map((sh, i) => {
@@ -1940,9 +1922,6 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               )}
             </h3>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => manual.setManualOpen(true)} title="Type a part in: rectangle, triangle, trapezoid, circle, a flattened cone / cylinder / cylinder part or an arc strip">
-                <Shapes /> Add part by dimensions
-              </Button>
               <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground" title="On: changing the length also changes the width (and the other way round) so the shape and its holes keep their proportions. Off: only the one you type changes.">
                 <Checkbox checked={keepRatio} onCheckedChange={(v) => setKeepRatio(v === true)} />
                 Keep proportions
@@ -1959,8 +1938,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
             </div>
           </div>
 
-          {checkedVis.length > 0 && (
-            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 p-2 text-xs">
+          {active && checkedVis.length > 0 && (
+            // pinned to the bottom of the window: the actions stay in reach however far the list is scrolled
+            <div role="toolbar" aria-label="Actions for the selected parts" className="fixed bottom-4 left-1/2 z-40 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs shadow-xl">
               <span className="font-semibold">{checkedVis.length} selected</span>
               <Button variant="outline" size="sm" className="h-8" onClick={() => duplicateParts(checkedVis)}>
                 <Copy /> Duplicate
@@ -1974,7 +1954,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               <Button variant="outline" size="sm" className="h-8 text-destructive" onClick={() => setPendingRemove(checkedVis)}>
                 <Trash2 /> Delete selected
               </Button>
-              <Button variant="ghost" size="sm" className="ml-auto h-8" onClick={() => setChecked(new Set())}>
+              <Button variant="ghost" size="sm" className="h-8" onClick={() => setChecked(new Set())}>
                 Clear selection
               </Button>
             </div>
@@ -1982,9 +1962,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
           {groups.length > 0 && (
             <div className="mb-3 grid grid-cols-2 gap-2 rounded-lg border border-border bg-secondary/30 p-2 md:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] xl:items-end">
-              <Field label="File">
+              <Field label="Description">
                 <select className={selectCls} value={eFile} onChange={(e) => setFFile(e.target.value)}>
-                  <option value="">All files ({groups.length})</option>
+                  <option value="">All parts ({groups.length})</option>
                   {fileOpts.map((n) => (
                     <option key={n} value={n}>{n} ({groups.filter((g) => g.name === n).length})</option>
                   ))}
@@ -2073,7 +2053,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       </th>
                       <th className="p-1">#</th>
                       <th className="p-1" />
-                      <th className="p-1">File</th>
+                      <th className="p-1">Description</th>
                       <th className="p-1" title="Type a new length / width: the part is scaled to it (Enter to apply)">Size (mm)</th>
                       <th className="hidden p-1 2xl:table-cell">Area</th>
                       <th className="hidden p-1 2xl:table-cell">Holes</th>
@@ -2092,19 +2072,22 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                         <td className="p-1">{rowChecked(g)}</td>
                         <td className="p-1 font-semibold">#{snText(g)}</td>
                         <td className="p-1"><PartThumb g={g} /></td>
-                        <td className="max-w-40 break-all p-1">
+                        <td className="p-1">
+                          {/* fixed width: on a narrow screen the table scrolls sideways instead of squeezing the name away */}
+                          <div className="w-40 break-words">
                           {g.seg?.role === "child" && <span className="mr-1 text-muted-foreground">↳</span>}
                           {g.name}
                           <div>{fitBadge(g)}</div>
                           <div className="text-[10px] text-muted-foreground 2xl:hidden">
                             area {Math.round(g.area)} · {g.holes.length} hole(s) · placed {placed.get(g.id) ?? 0}
                           </div>
+                          </div>
                         </td>
                         <td className="p-1 whitespace-nowrap">
                           <div className="flex items-center gap-1">
-                            <DimInput label={`Length of #${snText(g)}`} value={g.w} onCommit={(v) => sizeGroup(g, "w", v)} />
+                            {sizeInput(g, "w", `Length of #${snText(g)}`)}
                             <span className="text-muted-foreground">×</span>
-                            <DimInput label={`Width of #${snText(g)}`} value={g.h} onCommit={(v) => sizeGroup(g, "h", v)} />
+                            {sizeInput(g, "h", `Width of #${snText(g)}`)}
                           </div>
                         </td>
                         <td className="hidden p-1 2xl:table-cell">{Math.round(g.area)}</td>
@@ -2162,8 +2145,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       </div>
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2">
-                      <Field label="Length (mm)"><DimInput label={`Length of #${snText(g)}`} value={g.w} onCommit={(v) => sizeGroup(g, "w", v)} /></Field>
-                      <Field label="Width (mm)"><DimInput label={`Width of #${snText(g)}`} value={g.h} onCommit={(v) => sizeGroup(g, "h", v)} /></Field>
+                      <Field label="Length (mm)">{sizeInput(g, "w", `Length of #${snText(g)}`)}</Field>
+                      <Field label="Width (mm)">{sizeInput(g, "h", `Width of #${snText(g)}`)}</Field>
                     </div>
                     <div className="mt-2 grid grid-cols-3 gap-2">
                       <Field label="Thick (mm)">{thInput(g)}</Field>
@@ -2339,6 +2322,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         );
       })()}
 
+      {editPart.dialog}
+
       <ConfirmDialog
         open={!!pendingRemove}
         onOpenChange={(v) => !v && setPendingRemove(null)}
@@ -2349,12 +2334,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         }
         description={
           pendingRemove?.some((id) => groups.find((x) => x.id === id)?.seg?.role === "parent")
-            ? "A segmented part is removed together with its pieces. It is also removed from the Part List. The nesting result will be cleared and you'll need to press Optimize again."
-            : "It is also removed from the Part List. The nesting result will be cleared and you'll need to press Optimize again."
+            ? "A segmented part is removed together with its pieces. A part that came from the Part List is also deleted from the project (a copy goes to the Trash). The nesting result will be cleared and you'll need to press Optimize again."
+            : "A part that came from the Part List is also deleted from the project (a copy goes to the Trash). The nesting result will be cleared and you'll need to press Optimize again."
         }
         confirmLabel="Remove"
         onConfirm={() => {
-          if (pendingRemove) removeParts(pendingRemove);
+          if (pendingRemove) void deleteParts(pendingRemove);
           setPendingRemove(null);
         }}
       />
@@ -2393,7 +2378,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
       <ImportReviewDialog fileImport={fileImport} />
 
-      <SegmentDialog
+      <SegmentTool
         open={!!segGroup}
         onOpenChange={(o) => !o && setSegGroup(null)}
         group={segGroup}
@@ -2503,7 +2488,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Reset all parts?"
-        description="This removes every imported part (from the Part List too) and the current nesting result."
+        description="This clears this nest and its result only. The parts stay in the Part List, and its plates are added to the nest again automatically."
         confirmLabel="Reset all"
         onConfirm={resetAll}
       />

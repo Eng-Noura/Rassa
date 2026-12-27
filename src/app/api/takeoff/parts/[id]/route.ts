@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit, projectOf } from "@/server/api/project-guard";
+import { requireProjectEdit, projectOf, requireOwner } from "@/server/api/project-guard";
 import { takeoffPartSchema } from "@/server/validators/takeoff";
 import { deletePart, updatePart } from "@/server/services/takeoff.service";
 
@@ -17,6 +17,8 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
   const parsed = takeoffPartSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 
+  const target = await requireOwner(await projectOf.drawing(parsed.data.drawingId), session!.user.id);
+  if (target) return target;
   const part = await updatePart(id, parsed.data, session!.user.id);
   return NextResponse.json(part);
 }

@@ -8,6 +8,10 @@ import type { TakeoffDrawingRow } from "@/features/takeoff/types";
 import { partListLabel } from "@/features/takeoff/nest-1d-parts";
 import { PARTS_CSV_TEMPLATE, parsePartsCsv } from "../csv-parts";
 import { AutosaveBadge, useNestingAutosave } from "../use-nesting-autosave";
+import { useEditLinkedPart } from "../edit-linked-part";
+import { partRev } from "../part-rev";
+import { deletePartsInOrder } from "@/features/takeoff/delete-parts";
+import { showUndoToast } from "@/features/takeoff/undo-delete";
 import { PresenceBanner, useNestPresence } from "../use-nest-presence";
 import { dxfToPiece } from "../dxf-piece";
 import { nestKindOf, partTo1DPiece } from "../part-routing";
@@ -239,7 +243,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
   const pieceCounters = React.useRef<Counters1D>({ id: 0, sn: 0 });
   const sourceCounters = React.useRef<Counters1D>({ id: 100000, sn: 0 });
 
-  const { projectId, nestingQueue1D, clearNestingQueue1D, ensureWorkspace, consumeFresh, workspaceId, workspaceLabel } = useTakeoffProject();
+  const { projectId, nestingQueue1D, clearNestingQueue1D, workspaceId, workspaceLabel } = useTakeoffProject();
   const [importing, setImporting] = React.useState(false);
   const [importMsg, setImportMsg] = React.useState("");
   // Takeoff part ids already imported, so pressing Import twice never doubles quantities.
@@ -361,7 +365,6 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
       const anyDxf = parsedDxf.some((x) => !("error" in x.r));
       const dxfMode = anyDxf ? await importMode.ask(piecesRef.current.length) : "add";
       if (dxfMode === null) return;
-      await ensureWorkspaceFor(anyDxf, parsedDxf.find((x) => !("error" in x.r))?.f.name);
       if (dxfMode === "replace") clearPieces();
       let next = piecesRef.current;
       const lines: string[] = [];
@@ -388,22 +391,11 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
     }
   }
 
-  /** Nothing open: an import with usable parts starts a new entry in the user's history (name + date), auto-saved from now on. */
-  async function ensureWorkspaceFor(hasParts: boolean, fileName?: string) {
-    if (workspaceId || !hasParts) return;
-    try {
-      await ensureWorkspace(fileName?.replace(/\.(dxf|csv)$/i, ""));
-    } catch (err) {
-      toast.error(`${err instanceof Error ? err.message : "Could not save this import to your history"} — it will not be auto-saved`);
-    }
-  }
-
   // ---- Auto-save of the whole 1D workspace (parts, sources, settings, result) to the selected project.
   const autosave = useNestingAutosave({
     kind: "1D",
     workspaceId,
     active,
-    consumeFresh,
     capture: () => ({
       v: 1, pieces: piecesRef.current, sources: sourcesRef.current, cfg, result, resS,
       pieceCounters: pieceCounters.current, sourceCounters: sourceCounters.current, importedIds: [...importedIds.current],
@@ -443,6 +435,14 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
   const autosaveRef = React.useRef(autosave);
   React.useEffect(() => { autosaveRef.current = autosave; });
   const presence = useNestPresence(workspaceId, "1D", active, autosave.lastEditAt);
+  const editPart = useEditLinkedPart(workspaceId, autosaveRef);
+  /** A piece from the Part List is not edited here: its values open the Part List's own edit dialog. */
+  const cell = (p: Piece1D, value: React.ReactNode, input: React.ReactNode) =>
+    p.partId ? (
+      <button type="button" className="rounded px-2 py-1 text-left text-sm tabular-nums underline decoration-dotted underline-offset-4 hover:bg-muted" title="From the Part List — click to edit the part" onClick={() => editPart.open(p.partId!)}>
+        {value}
+      </button>
+    ) : input;
 
   async function handleCsv(files: File[]) {
     let added = 0;
@@ -452,7 +452,6 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
     const anyCsv = parsedCsv.some((x) => x.r.pieces.length > 0);
     const csvMode = anyCsv ? await importMode.ask(piecesRef.current.length) : "add";
     if (csvMode === null) return;
-    await ensureWorkspaceFor(anyCsv, parsedCsv.find((x) => x.r.pieces.length > 0)?.f.name);
     if (csvMode === "replace") clearPieces();
     let next: Piece1D[] = piecesRef.current;
     for (const { f, r } of parsedCsv) {
@@ -508,7 +507,8 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
             const r = partTo1DPiece(part);
             if ("error" in r) { skipped.push(`${label}: ${r.error}`); continue; }
             // `partId` marks the piece as coming from this part, so Part List never takes it back as a new part
-            next = addPiece(next, { ...r.piece, name: label, partId: part.id }, counters);
+            next = addPiece(next, { ...r.piece, name: part.description, partId: part.id }, counters);
+            next = next.map((p) => (p.partId === part.id ? { ...p, partRev: partRev(part) } : p));
             seen.add(part.id);
             ok++;
             done.push(`${label}: ${r.piece.qty} × ${r.piece.length} mm ${r.piece.profile}`);
@@ -585,7 +585,24 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
     setSelectedIds((prev) => new Set([...prev].filter((x) => !gone.includes(x))));
     setResult(null);
   };
-  const removePiece = (id: number) => removePieces([id]);
+  /** The person's "Remove": a piece that came from the Part List deletes that part from the project (Trash + Undo). */
+  const deletePieces = async (ids: number[]) => {
+    const drop = new Set(ids);
+    const partIds = piecesRef.current.flatMap((p) => (drop.has(p.id) && p.partId ? [p.partId] : []));
+    if (!partIds.length) return removePieces(ids);
+    if (!(await autosaveRef.current.saveNow())) {
+      toast.error("Your latest changes are not saved yet — nothing was deleted");
+      return;
+    }
+    const r = await deletePartsInOrder(partIds);
+    if (r.error) toast.error(r.error);
+    await autosaveRef.current.refresh();
+    if (r.deleted.length) showUndoToast(`${r.deleted.length} part(s) deleted from the project`, workspaceId, r.undoIds, () => {});
+    // what is still listed: pieces that exist only in the nest, or that the server could not take out
+    const deleted = new Set(r.deleted);
+    const left = ids.filter((id) => piecesRef.current.some((p) => p.id === id && (!p.partId || deleted.has(p.partId))));
+    if (left.length) removePieces(left);
+  };
   const toggleSelected = (id: number) =>
     setSelectedIds((prev) => {
       const n = new Set(prev);
@@ -795,9 +812,6 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
               paneClassName="p-4"
               tabs={[
                 { id: "import", label: "1 · Import parts", content: <div>
-          {!workspaceId && (
-            <p className="mb-3 rounded-lg bg-muted/40 p-2 text-xs text-muted-foreground">No project selected — importing a CSV / DXF saves it to your history (name + date) and auto-saves into it. Use “Save as project” above when you are done.</p>
-          )}
           <label
             className="flex cursor-pointer flex-col items-center gap-1 rounded-lg border-2 border-dashed border-border p-4 text-center text-sm text-muted-foreground hover:bg-secondary"
             onDragOver={(e) => e.preventDefault()}
@@ -1078,7 +1092,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
                       />
                     </th>
                     <th className="p-1">#</th>
-                    <th className="p-1">Name</th>
+                    <th className="p-1">Description</th>
                     <th className="p-1">Type</th>
                     <th className="p-1">Profile</th>
                     <th className="p-1">Material</th>
@@ -1107,6 +1121,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
                       </td>
                       <td className="p-1 font-semibold">#{p.sn}</td>
                       <td className="p-1">
+                        <div className="w-40 break-words">
                         {p.name}
                         {segCount > 1 && (
                           <div>
@@ -1118,21 +1133,22 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
                             </span>
                           </div>
                         )}
+                        </div>
                       </td>
                       <td className="p-1">
-                        <TypeSelect value={p.partType} onChange={(v) => updatePiece(p.id, { partType: v })} />
+                        {cell(p, PART_TYPES_1D.find((t) => t.value === typeOf1D(p.partType))?.label ?? "—", <TypeSelect value={p.partType} onChange={(v) => updatePiece(p.id, { partType: v })} />)}
                       </td>
                       <td className="p-1">
-                        <Input type="text" className="h-8 w-28" value={p.profile} onChange={(e) => updatePiece(p.id, { profile: e.target.value })} />
+                        {cell(p, p.profile || "—", <Input type="text" className="h-8 w-28" value={p.profile} onChange={(e) => updatePiece(p.id, { profile: e.target.value })} />)}
                       </td>
                       <td className="p-1">
-                        <Input type="text" className="h-8 w-24" value={p.material} onChange={(e) => updatePiece(p.id, { material: e.target.value })} />
+                        {cell(p, p.material || "—", <Input type="text" className="h-8 w-24" value={p.material} onChange={(e) => updatePiece(p.id, { material: e.target.value })} />)}
                       </td>
                       <td className="p-1">
-                        <Input type="number" min={0} className="h-8 w-24" value={p.length} onChange={(e) => updatePiece(p.id, { length: Number(e.target.value) || 0 })} />
+                        {cell(p, p.length, <Input type="number" min={0} className="h-8 w-24" value={p.length} onChange={(e) => updatePiece(p.id, { length: Number(e.target.value) || 0 })} />)}
                       </td>
                       <td className="p-1">
-                        <Input type="number" min={0} className="h-8 w-20" value={p.qty} onChange={(e) => updatePiece(p.id, { qty: Math.max(0, Number(e.target.value) | 0) })} />
+                        {cell(p, p.qty, <Input type="number" min={0} className="h-8 w-20" value={p.qty} onChange={(e) => updatePiece(p.id, { qty: Math.max(0, Number(e.target.value) | 0) })} />)}
                       </td>
                       <td className="p-1">
                         <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setPendingRemovePiece(p.id)}>
@@ -1343,14 +1359,16 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
         </DialogContent>
       </Dialog>
 
+      {editPart.dialog}
+
       <ConfirmDialog
         open={pendingRemovePiece !== null}
         onOpenChange={(v) => !v && setPendingRemovePiece(null)}
         title="Remove this part?"
-        description="It is also removed from the Part List, and the cutting result is cleared."
+        description="A part that came from the Part List is also deleted from the project (a copy goes to the Trash). The cutting result is cleared."
         confirmLabel="Remove"
         onConfirm={() => {
-          if (pendingRemovePiece !== null) removePiece(pendingRemovePiece);
+          if (pendingRemovePiece !== null) void deletePieces([pendingRemovePiece]);
           setPendingRemovePiece(null);
         }}
       />
@@ -1375,10 +1393,10 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
         open={confirmBulk}
         onOpenChange={setConfirmBulk}
         title={`Delete ${selectedIds.size} selected part(s)?`}
-        description="They are also removed from the Part List, and the cutting result is cleared."
+        description="Parts that came from the Part List are also deleted from the project (copies go to the Trash). The cutting result is cleared."
         confirmLabel="Delete"
         onConfirm={() => {
-          removePieces([...selectedIds]);
+          void deletePieces([...selectedIds]);
           setConfirmBulk(false);
         }}
       />
@@ -1387,7 +1405,7 @@ export function NestBoost1D({ active = true }: { active?: boolean } = {}) {
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Remove all parts and sources?"
-        description="This clears every part (from the Part List too), every source and the cutting result."
+        description="This clears this nest only: every part, source and the cutting result. The parts stay in the Part List and are added to the nest again automatically."
         confirmLabel="Reset all"
         onConfirm={resetAll}
       />

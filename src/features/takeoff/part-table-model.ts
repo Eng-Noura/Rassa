@@ -12,8 +12,8 @@ import type { PartType, TakeoffDrawingRow, TakeoffPartRow } from "./types";
 export type TabId = "2D" | "1D" | "ACC";
 
 export const TABS: { id: TabId; title: string; subtitle: string; noun: string }[] = [
-  { id: "2D", title: "2D Nesting", subtitle: "Plates & Sheets", noun: "plates and sheets" },
-  { id: "1D", title: "1D Nesting", subtitle: "Profiles & Bars", noun: "profiles and bars" },
+  { id: "2D", title: "Plates", subtitle: "Cut from sheets", noun: "plates and sheets" },
+  { id: "1D", title: "Profiles & Bars", subtitle: "Cut from bars", noun: "profiles and bars" },
   { id: "ACC", title: "Accessories", subtitle: "Bolts, Nuts & Washers", noun: "accessories" },
 ];
 

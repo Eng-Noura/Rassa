@@ -4,9 +4,9 @@ import { createAutoNestingProject } from "@/server/services/nesting-workspace.se
 import { listProjects } from "@/server/services/project.service";
 
 export async function GET() {
-  const { res } = await requirePermission("projects.view");
+  const { session, res } = await requirePermission("projects.view");
   if (res) return res;
-  return NextResponse.json(await listProjects());
+  return NextResponse.json(await listProjects(session!.user.id));
 }
 
 export async function POST(req: NextRequest) {

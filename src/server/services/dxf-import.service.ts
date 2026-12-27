@@ -35,14 +35,6 @@ export async function importDxfParts(
   const results: DxfImportResult[] = [];
   for (const item of items) {
     try {
-      // Idempotent: a nest part that is already linked to a plate of this project is never created twice.
-      if (item.nestPartId !== undefined) {
-        const dup = await prisma.takeoffPart.findFirst({
-          where: { drawing: { projectId: drawing.projectId }, nestKind: "2D", nestPartId: item.nestPartId },
-          select: { id: true },
-        });
-        if (dup) { results.push({ partIndex: item.partIndex, ok: true, skipped: true }); continue; }
-      }
       const part = list[item.partIndex];
       if (!part) throw new Error("Part not found in file");
       const built = buildPartFromDxf(sizeOfPart(part), { ...item, partType: "PLATE" });
@@ -59,12 +51,6 @@ export async function importDxfParts(
         : new File([partToDxf(part)], `${base}_${item.partIndex + 1}.dxf`, { type: "application/dxf" });
 
       const created = await createPart(validated.data, userId);
-      if (item.nestPartId !== undefined) {
-        await prisma.takeoffPart.update({
-          where: { id: created.id },
-          data: { nestKind: "2D", nestPartId: item.nestPartId, nestSyncedQty: created.qty, nestSyncedAt: new Date() },
-        });
-      }
       try {
         await saveAndParseDxf(created.id, stored, userId);
       } catch (err) {
@@ -76,10 +62,6 @@ export async function importDxfParts(
     } catch (err) {
       results.push({ partIndex: item.partIndex, ok: false, error: err instanceof Error ? err.message : "Import failed" });
     }
-  }
-  // plates taken from the 2D nest: the nest rows take the Part List's name straight away (one part = one name)
-  if (results.some((r, i) => r.ok && !r.skipped && items[i]?.nestPartId !== undefined)) {
-    await (await import("./nest-link.service")).pushSpecsToNestSafe(drawing.projectId, userId);
   }
   return results;
 }

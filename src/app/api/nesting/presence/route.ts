@@ -1,3 +1,4 @@
+import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { beat, leave } from "@/server/services/nest-presence.service";
@@ -9,6 +10,8 @@ export async function POST(req: NextRequest) {
   if (res) return res;
   const body = (await req.json().catch(() => null)) as { projectId?: unknown; kind?: unknown; editing?: unknown; leave?: unknown } | null;
   if (typeof body?.projectId !== "string" || (body.kind !== "2D" && body.kind !== "1D")) return NextResponse.json({ error: "projectId and kind are required" }, { status: 400 });
+  const denied = await requireOwner(body.projectId, session!.user.id);
+  if (denied) return denied;
   if (body.leave === true) { await leave(body.projectId, body.kind, session!.user.id); return NextResponse.json({ ok: true }); }
   return NextResponse.json({ others: await beat(body.projectId, body.kind, session!.user.id, body.editing === true) });
 }

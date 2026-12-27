@@ -1,4 +1,5 @@
 "use client";
+import { PartShape } from "./part-shape";
 import * as React from "react";
 import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -81,7 +82,12 @@ function cellContent(colId: string, row: PartListRow, look: Lookups): React.Reac
   const p = row.part;
   switch (colId) {
     case "item": return <span className="tabular-nums">{p.itemNo}</span>;
-    case "description": return <span className="block max-w-[22rem] truncate font-medium text-foreground" title={p.description}>{p.description}</span>;
+    case "description": return (
+      <span className="flex items-center gap-2">
+        <PartShape part={p} />
+        <span className="block max-w-[22rem] truncate font-medium text-foreground" title={p.description}>{p.description}</span>
+      </span>
+    );
     case "type": return <TypeChip row={row} />;
     case "geometry": return <span className="text-xs text-muted-foreground" title={geometrySummary(p)}>{p.partType === "HOT_ROLLED" ? profileText(p) : geometrySummary(p)}</span>;
     case "material": return p.material ? <span>{p.material}</span> : <span className="text-muted-foreground/50">—</span>;

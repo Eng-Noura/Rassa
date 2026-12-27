@@ -45,7 +45,7 @@ export function UsersView() {
     load();
   }
 
-  const columns: ColumnDef<UserRow, any>[] = [
+  const columns: ColumnDef<UserRow>[] = [
     {
       accessorKey: "name", header: "Name",
       cell: ({ row }) => (

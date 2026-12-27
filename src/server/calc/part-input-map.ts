@@ -5,6 +5,7 @@
 import type { TakeoffPartInputData } from "../validators/takeoff";
 import { normalizePlateDimensions, type SectionInput } from "../validators/part-model";
 import { evalFormula } from "./formula";
+import { plateShapeGeometry } from "./plate-shape";
 import { mToMm, roundAreaM2 } from "./units";
 
 type Family = "I_BEAM" | "H_BEAM" | "CHANNEL" | "ANGLE" | "TEE" | "OTHER";
@@ -35,28 +36,42 @@ export function mapPartInput(input: TakeoffPartInputData) {
   };
   const materialName = input.material ?? null;
 
-  // A typed formula can't be stored any more; refuse it rather than silently change the part's area.
-  if ("areaFormula" in input && input.areaFormula?.trim()) {
+  // Only plates keep a typed area (as a cut-out from the L x W rectangle). Elsewhere refuse it rather than change the area.
+  if (input.partType !== "PLATE" && "areaFormula" in input && input.areaFormula?.trim()) {
     const f = input.areaFormula.replace(/\s/g, "");
-    const cut = input.partType === "PLATE" ? input.geometry.cutoffFormula?.replace(/\s/g, "") : "";
-    const defaults: Record<string, string> = {
-      PLATE: cut ? `width*length-(${cut})` : "width*length",
-      CONE: "PI()*((d1+d2)/2)*sqrt(height^2+((d1-d2)/2)^2)",
-      PIPE: "PI()*od*length",
-    };
+    const defaults: Record<string, string> = { CONE: "PI()*((d1+d2)/2)*sqrt(height^2+((d1-d2)/2)^2)", PIPE: "PI()*od*length" };
     if (defaults[input.partType] && f !== defaults[input.partType]) throw new Error("CUSTOM_AREA_FORMULA_NOT_SUPPORTED");
   }
 
   switch (input.partType) {
     case "PLATE": {
       const g = input.geometry;
-      if (g.nestShape) throw new Error("SHAPED_PLATE_NOT_SUPPORTED_YET");
       if (g.nestAs === "1D") {
         const section: SectionInput = { category: "FLAT_BAR", widthMm: mToMm(g.width), thicknessMm: input.thicknessMm };
         return { partType: "FLAT_BAR" as const, common, materialName, section, props: { lengthMm: mToMm(g.length) } };
       }
+      const vars = { width: g.width, length: g.length, thk: input.thicknessMm, qty: input.qty };
+      if (g.nestShape) {
+        const outline = plateShapeGeometry(g.nestShape);
+        const size = normalizePlateDimensions(outline.extentXMm, outline.extentYMm);
+        const gross = Math.min(roundAreaM2(outline.grossAreaM2), roundAreaM2((size.lengthMm * size.widthMm) / 1e6));
+        const formula = input.areaFormula?.trim() || String(roundAreaM2(gross - outline.holeAreaM2));
+        const net = evalFormula(formula, vars);
+        if (!(net > 0)) throw new Error("SHAPE_INVALID");
+        const cutoutAreaM2 = Math.max(0, roundAreaM2(gross - net));
+        const props = { ...size, thicknessMm: input.thicknessMm, shape: outline.kind, grossAreaM2: gross, cutoutAreaM2 };
+        const geometry = {
+          source: "SHAPE" as const, outline: outline.outline, holes: outline.holes, extentXMm: outline.extentXMm, extentYMm: outline.extentYMm,
+          shapeParams: { kind: outline.kind, nestShape: outline.nestShape, areaFormula: formula },
+        };
+        return { partType: "PLATE" as const, common, materialName, props, geometry };
+      }
       const cut = g.cutoffFormula?.trim();
-      const cutoutAreaM2 = cut ? roundAreaM2(evalFormula(cut, { width: g.width, length: g.length, thk: input.thicknessMm, qty: input.qty })) : 0;
+      const typed = input.areaFormula?.trim();
+      const rectangle = g.width * g.length;
+      const net = typed ? evalFormula(typed, vars) : rectangle - (cut ? evalFormula(cut, vars) : 0);
+      if (!(net > 0) || net > rectangle + 1e-6) throw new Error("PLATE_AREA_OUTSIDE_RECTANGLE");
+      const cutoutAreaM2 = Math.max(0, roundAreaM2(rectangle - net));
       const props = { ...normalizePlateDimensions(mToMm(g.width), mToMm(g.length)), thicknessMm: input.thicknessMm, shape: "RECTANGLE" as const, cutoutAreaM2 };
       return { partType: "PLATE" as const, common, materialName, props };
     }

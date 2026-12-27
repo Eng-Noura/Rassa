@@ -1,33 +1,17 @@
 import { prisma } from "@/server/db/client";
-import { computeTakeoffPart, buildDefaultAreaFormula } from "@/server/calc/takeoff";
 import type { TakeoffDrawingInput, TakeoffPartInputData } from "@/server/validators/takeoff";
-import { withDxfInfo } from "@/server/calc/part-dxf";
 import { MAIN_DRAWING, MAIN_DRAWING_TITLE } from "@/server/calc/main-drawing";
 import { logActivity } from "./activity-log.service";
-import { trackPartChange } from "./part-undo.service";
 import { describeChanges } from "@/server/calc/part-changes";
 import { resolvePartQty } from "./part-group.service";
-
-// computeTakeoffPart() returns a `formulaError` field for the UI's benefit —
-// it isn't a persisted column, so it's stripped out before every write.
-// The area formula is resolved to whatever was actually used (falling back
-// to the type's default) so the stored value always matches the numbers,
-// and stays editable Excel-style afterwards.
-function persistedFields(data: TakeoffPartInputData, qty: number) {
-  const resolvedAreaFormula = data.partType === "HOT_ROLLED" || data.partType === "ACCESSORY"
-    ? null
-    : (data.areaFormula?.trim() || buildDefaultAreaFormula(data.partType, data.geometry));
-  const { formulaError: _formulaError, unitArea: _unitArea, ...computed } = computeTakeoffPart({
-    partType: data.partType,
-    geometry: data.geometry,
-    qty,
-    thicknessMm: data.thicknessMm ?? null,
-    paintSides: data.paintSides,
-    areaFormula: resolvedAreaFormula,
-    buyWeightKg: data.buyWeightKg,
-  });
-  return { resolvedAreaFormula, computed };
-}
+import { resetNests } from "./nest-link.service";
+import { sameSize } from "@/server/calc/part-geometry";
+import { shapeAfterEdit } from "@/server/calc/plate-shape";
+import { cleanNestShape } from "@/features/takeoff/nest-shape";
+import { Prisma } from "@prisma/client";
+import { trackPartChange, undoLabel } from "./part-undo.service";
+import { trashPart } from "./part-trash.service";
+import { PART_INCLUDE, partData, toLegacyPart } from "./part-store";
 
 async function projectOfDrawing(drawingId: string) {
   const drawing = await prisma.takeoffDrawing.findUnique({ where: { id: drawingId }, select: { projectId: true } });
@@ -44,14 +28,12 @@ export async function ensureMainDrawing(projectId: string) {
 
 export async function listDrawingsForProject(projectId: string) {
   await ensureMainDrawing(projectId);
-  // The outline itself (dxfGeometry) is big and no screen of the list needs it: the nest reads the file through
-  // /api/takeoff/parts/[id]/dxf. The rest of the DXF columns come out as one `dxf` object (see calc/part-dxf.ts).
   const drawings = await prisma.takeoffDrawing.findMany({
     where: { projectId },
-    include: { parts: { orderBy: { itemNo: "asc" }, omit: { dxfGeometry: true } } },
+    include: { parts: { orderBy: { itemNo: "asc" }, include: PART_INCLUDE } },
     orderBy: { sortOrder: "asc" },
   });
-  return drawings.map((d) => ({ ...d, parts: d.parts.map(withDxfInfo) }));
+  return drawings.map((d) => ({ ...d, parts: d.parts.map(toLegacyPart) }));
 }
 
 export async function createDrawing(data: TakeoffDrawingInput, userId: string) {
@@ -77,165 +59,123 @@ export async function createDrawing(data: TakeoffDrawingInput, userId: string) {
 }
 
 export async function deleteDrawing(id: string, userId: string) {
-  const doomed = await prisma.takeoffPart.findMany({ where: { drawingId: id }, select: { id: true, nestKind: true, nestPartId: true } });
+  const count = await prisma.takeoffPart.count({ where: { drawingId: id } });
   const drawing = await prisma.takeoffDrawing.delete({ where: { id } });
-  if (doomed.length) await (await import("./nest-link.service")).removePartsFromNests(drawing.projectId, userId, doomed);
+  if (count) await resetNests(drawing.projectId, userId);
   await logActivity({
     userId,
     action: "DELETE",
     entity: "TAKEOFF_DRAWING",
     entityId: id,
     projectId: drawing.projectId,
-    detail: `Drawing deleted: ${drawing.drawingNumber} — ${drawing.title} (${doomed.length} part(s), not kept in the Trash)`,
+    detail: `Drawing deleted: ${drawing.drawingNumber} — ${drawing.title} (${count} part(s), not kept in the Trash)`,
   });
   return drawing;
 }
 
 // A grouped part's quantity is always derived from its assembly (group qty x qtyPerAssembly); the qty the client
 // sent only counts for an ungrouped part.
-async function createPartCore(data: TakeoffPartInputData, userId: string) {
-  const groupId = data.groupId ?? null;
-  const qtyPerAssembly = data.qtyPerAssembly ?? 1;
-  const qty = groupId ? await resolvePartQty(await projectOfDrawing(data.drawingId), groupId, qtyPerAssembly, data.qty) : data.qty;
-  const { resolvedAreaFormula, computed } = persistedFields(data, qty);
-  const part = await prisma.takeoffPart.create({
-    data: {
-      drawingId: data.drawingId, itemNo: data.itemNo, description: data.description, material: data.material ?? null,
-      partType: data.partType, side: data.side,
-      groupId, posNo: data.posNo?.trim() || null, qtyPerAssembly, remark: data.remark?.trim() || null,
-      qty, thicknessMm: data.thicknessMm ?? null, geometry: data.geometry, areaFormula: resolvedAreaFormula,
-      paintSides: data.paintSides, ...computed,
-    },
-  });
-  await logActivity({
-    userId, action: "CREATE", entity: "TAKEOFF_PART", entityId: part.id, projectId: await projectOfDrawing(part.drawingId),
-    detail: `Added "${part.description}" — ${part.partType}, qty ${part.qty}`,
-  });
+export async function createPart(input: TakeoffPartInputData, userId: string) {
+  const projectId = await projectOfDrawing(input.drawingId);
+  const groupId = input.groupId ?? null;
+  const qtyPerAssembly = input.qtyPerAssembly ?? 1;
+  const qty = groupId ? await resolvePartQty(projectId, groupId, qtyPerAssembly, input.qty) : input.qty;
+  const { props, ...columns } = await partData({ ...input, qty });
+  const { result: part } = await trackPartChange(
+    { userId, projectId, label: (p: { description: string }) => undoLabel("Add", [p.description]), beforeIds: [], afterIds: (p) => [p.id] },
+    async () => toLegacyPart(
+      await prisma.takeoffPart.create({ data: { ...columns, ...props, projectId, drawingId: input.drawingId, groupId, qtyPerAssembly, createdById: userId }, include: PART_INCLUDE }),
+    ),
+  );
+  await logActivity({ userId, action: "CREATE", entity: "TAKEOFF_PART", entityId: part.id, projectId, detail: `Added "${part.description}" — ${part.partType}, qty ${part.qty}` });
   return part;
 }
 
-async function updatePartCore(id: string, data: TakeoffPartInputData, userId: string) {
-  const existing = await prisma.takeoffPart.findUnique({
-    where: { id },
-    select: {
-      drawingId: true, groupId: true, qtyPerAssembly: true, posNo: true, remark: true, qty: true, nestPartId: true,
-      description: true, itemNo: true, partType: true, side: true, thicknessMm: true, material: true, paintSides: true, areaFormula: true, geometry: true,
-    },
-  });
-  if (!existing) throw new Error("NOT_FOUND");
+export async function updatePart(id: string, input: TakeoffPartInputData, userId: string) {
+  const row = await prisma.takeoffPart.findUnique({ where: { id }, include: PART_INCLUDE });
+  if (!row) throw new Error("NOT_FOUND");
+  const existing = toLegacyPart(row);
+  const projectId = row.projectId;
 
   // Fields left out of the payload keep their stored value; groupId: null un-groups.
-  const groupId = data.groupId === undefined ? existing.groupId : data.groupId;
-  const qtyPerAssembly = data.qtyPerAssembly ?? existing.qtyPerAssembly;
-  const posNo = data.posNo === undefined ? existing.posNo : data.posNo?.trim() || null;
-  const remark = data.remark === undefined ? existing.remark : data.remark?.trim() || null;
-
-  const qty = groupId ? await resolvePartQty(await projectOfDrawing(existing.drawingId), groupId, qtyPerAssembly, data.qty) : data.qty;
-  const { resolvedAreaFormula, computed } = persistedFields(data, qty);
-  const part = await prisma.takeoffPart.update({
-    where: { id },
-    data: {
-      itemNo: data.itemNo, description: data.description, material: data.material ?? null,
-      partType: data.partType, side: data.side,
-      groupId, posNo, qtyPerAssembly, remark,
-      qty, thicknessMm: data.thicknessMm ?? null, geometry: data.geometry, areaFormula: resolvedAreaFormula,
-      paintSides: data.paintSides, ...computed,
-    },
+  const groupId = input.groupId === undefined ? existing.groupId : input.groupId;
+  const qtyPerAssembly = input.qtyPerAssembly ?? existing.qtyPerAssembly;
+  const qty = groupId ? await resolvePartQty(projectId, groupId, qtyPerAssembly, input.qty) : input.qty;
+  // a shaped plate keeps its outline unless its size, area or shape is changed
+  let next = input;
+  let shapeReplaced = false;
+  if (input.partType === "PLATE" && existing.partType === "PLATE" && input.geometry.nestAs !== "1D") {
+    const nestShape = shapeAfterEdit(input, { geometry: existing.geometry as never, areaFormula: existing.areaFormula });
+    const oldShape = cleanNestShape((existing.geometry as { nestShape?: unknown }).nestShape);
+    shapeReplaced = !!oldShape && JSON.stringify(oldShape) !== JSON.stringify(cleanNestShape(nestShape));
+    // the stored formula belongs to the stored shape only: a plate that just became a circle must not keep "width*length"
+    const sameShape = !!oldShape && !shapeReplaced;
+    const areaFormula = nestShape ? input.areaFormula?.trim() || (sameShape ? existing.areaFormula : null) : input.areaFormula;
+    next = { ...input, areaFormula, geometry: { ...input.geometry, nestShape: nestShape as never } };
+  }
+  const { props, ...columns } = await partData({
+    ...next, qty,
+    posNo: input.posNo === undefined ? existing.posNo : input.posNo,
+    remark: input.remark === undefined ? existing.remark : input.remark,
   });
-  const projectId = await projectOfDrawing(existing.drawingId);
-  // who changed what, and when: one line with the old and the new values (nothing is written when nothing changed)
+
+  // the old props go first: the part type may have changed
+  const where = { partId: id };
+  // A DXF outline belongs to one shape and size: when the shape, size or type changes it is taken off the part (Ctrl+Z brings it back).
+  // A typed shape's outline is written again from the new values.
+  const outline = row.geometry;
+  const dxf = outline?.source === "DXF" ? outline : null;
+  const plate = (props.plate as { create?: { lengthMm: number; widthMm: number } } | undefined)?.create;
+  const dxfRemoved = !!dxf && (shapeReplaced || columns.partType !== row.partType || (!!plate && !sameSize(Number(dxf.extentXMm), Number(dxf.extentYMm), Number(plate.lengthMm), Number(plate.widthMm))));
+  const keptDxf = dxf && !dxfRemoved ? dxf : null;
+  const shapeParams = (props.geometry as { create?: { shapeParams?: object } } | undefined)?.create?.shapeParams;
+  if (keptDxf) {
+    delete props.geometry;
+    // the plate size must stay exactly the DXF's
+    if (plate && row.plate && shapeParams) Object.assign(plate, { lengthMm: Number(row.plate.lengthMm), widthMm: Number(row.plate.widthMm) });
+  }
+  const { result: part } = await trackPartChange({ userId, projectId, label: undoLabel("Edit", [existing.description]), beforeIds: [id] }, async () => {
+    const results = await prisma.$transaction([
+      prisma.partGeometry.deleteMany({ where: outline && !keptDxf ? where : { partId: { in: [] } } }),
+      prisma.partGeometry.updateMany({ where: keptDxf ? where : { partId: { in: [] } }, data: { shapeParams: shapeParams ?? Prisma.DbNull } }),
+      prisma.plateProps.deleteMany({ where }),
+      prisma.coneProps.deleteMany({ where }),
+      prisma.linearPartProps.deleteMany({ where }),
+      prisma.accessoryProps.deleteMany({ where }),
+      prisma.takeoffPart.update({ where: { id }, data: { ...columns, ...props, groupId, qtyPerAssembly, updatedById: userId }, include: PART_INCLUDE }),
+    ]);
+    return toLegacyPart(results[6] as Parameters<typeof toLegacyPart>[0]);
+  });
   const changes = describeChanges(existing, part);
+  if (dxfRemoved) changes.push("DXF removed (the shape or size changed)");
   if (changes.length) {
-    await logActivity({ userId, action: "UPDATE", entity: "TAKEOFF_PART", entityId: part.id, projectId, detail: `"${part.description}": ${changes.join(", ")}` });
+    await logActivity({ userId, action: "UPDATE", entity: "TAKEOFF_PART", entityId: id, projectId, detail: `"${part.description}": ${changes.join(", ")}` });
   }
-  // One part = one thing: the nests show this part's name / specs, so write them into the saved 2D / 1D nests too
-  // (best effort, never fails the edit; a nest that is open in a tab reloads itself when it notices the new version).
-  if (existing.nestPartId !== null || part.partType === "HOT_ROLLED" || part.partType === "PIPE") {
-    await (await import("./nest-link.service")).pushSpecsToNestSafe(projectId, userId);
-  }
-  // a quantity changed on a plate that came from the nest: carry it over (best effort, never fails the edit)
-  if (existing.nestPartId !== null && existing.qty !== qty) {
-    await (await import("./nest-sync.service")).autoSyncAfterBoqChange(projectId, userId);
-  }
-  return part;
-}
-
-// Narrow, dependency-light check for a Prisma known-request-error code —
-// avoids importing the `Prisma` namespace class just for an instanceof
-// check, so this keeps working across Prisma client versions/generation
-// states.
-function isPrismaErrorCode(err: unknown, code: string): boolean {
-  return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === code;
-}
-
-async function deletePartCore(id: string, userId: string) {
-  let part;
-  // a copy goes to the trash first, so a wrong delete can be undone (see part-trash.service.ts)
-  const trash = await import("./part-trash.service");
-  const trashId = await trash.trashPart(id, userId).catch((e) => { console.error("[trash] could not keep a copy", e); return null; });
-  try {
-    part = await prisma.takeoffPart.delete({ where: { id } });
-  } catch (err) {
-    await trash.dropTrash(trashId);
-    // NestingPlacement.takeoffPart uses onDelete: Restrict — a part that
-    // has ever been placed in a nesting run must not be deletable out from
-    // under historical results (see schema comment on NestingPlacement).
-    // Surface that as a clear, actionable error instead of a raw FK message.
-    if (isPrismaErrorCode(err, "P2003")) {
-      throw new Error("This part is used in a nesting job and cannot be deleted.");
-    }
-    // Record not found (already deleted / bad id) — let the caller map this
-    // to a 404 rather than a generic failure.
-    if (isPrismaErrorCode(err, "P2025")) {
-      throw new Error("NOT_FOUND");
-    }
-    throw err;
-  }
-  const projectId = await projectOfDrawing(part.drawingId).catch(() => null);
-  await logActivity({
-    userId,
-    action: "DELETE",
-    entity: "TAKEOFF_PART",
-    entityId: id,
-    ...(projectId ? { projectId } : {}),
-    detail: `Deleted "${part.description}" — qty ${part.qty}${trashId ? " (kept in the Trash for 30 days)" : ""}`,
-  });
-  // One part = one thing: it must not stay behind in the 2D / 1D nest (and be taken back into the Part List from there)
-  if (projectId) await (await import("./nest-link.service")).removePartsFromNests(projectId, userId, [part]);
-  return { ...part, trashId };
-}
-
-// ---------------------------------------------------------------------------------------------------- undoable
-// Every change to a part is recorded as a before / after copy, so Ctrl+Z / Ctrl+Y can step through it
-// (src/server/services/part-undo.service.ts).
-
-export async function createPart(data: TakeoffPartInputData, userId: string) {
-  const projectId = await projectOfDrawing(data.drawingId);
-  const { result } = await trackPartChange(
-    { userId, projectId, beforeIds: [], afterIds: (p) => [p.id], label: (p) => `Add "${p.description}"` },
-    () => createPartCore(data, userId),
-  );
-  return result;
-}
-
-export async function updatePart(id: string, data: TakeoffPartInputData, userId: string) {
-  const owner = await prisma.takeoffPart.findUnique({ where: { id }, select: { drawingId: true } });
-  if (!owner) throw new Error("NOT_FOUND");
-  const projectId = await projectOfDrawing(owner.drawingId);
-  const { result } = await trackPartChange(
-    { userId, projectId, beforeIds: [id], label: (p) => `Edit "${p.description}"` },
-    () => updatePartCore(id, data, userId),
-  );
-  return result;
+  if (changes.length) await resetNests(projectId, userId);
+  return { ...part, dxfRemoved };
 }
 
 export async function deletePart(id: string, userId: string) {
-  const owner = await prisma.takeoffPart.findUnique({ where: { id }, select: { drawingId: true } });
-  if (!owner) throw new Error("NOT_FOUND");
-  const projectId = await projectOfDrawing(owner.drawingId);
-  const { result, undoId } = await trackPartChange(
-    { userId, projectId, beforeIds: [id], label: (p) => `Delete "${p.description}"` },
-    () => deletePartCore(id, userId),
-  );
-  return { ...result, undoId };
+  const row = await prisma.takeoffPart.findUnique({ where: { id }, include: PART_INCLUDE });
+  if (!row) throw new Error("NOT_FOUND");
+  const part = toLegacyPart(row);
+  const projectId = row.projectId;
+  // one transaction: if the delete is refused, no copy is left in the Trash
+  let trashId: string | null;
+  let undoId: string | null;
+  try {
+    ({ result: trashId, undoId } = await trackPartChange({ userId, projectId, label: undoLabel("Delete", [part.description]), beforeIds: [id] }, () =>
+      prisma.$transaction(async (tx) => {
+        const copyId = await trashPart(id, userId, tx);
+        await tx.takeoffPart.delete({ where: { id } });
+        return copyId;
+      }),
+    ));
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2003") throw new Error("This part is used in a nesting workspace. Remove it from the nest first.");
+    throw e;
+  }
+  await logActivity({ userId, action: "DELETE", entity: "TAKEOFF_PART", entityId: id, projectId, detail: `Deleted "${part.description}" — qty ${part.qty}` });
+  await resetNests(projectId, userId);
+  return { ...part, undoId, trashId };
 }

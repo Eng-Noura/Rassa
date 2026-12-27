@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit } from "@/server/api/project-guard";
+import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
 import { applyUndoRedo, peekUndo, UndoError } from "@/server/services/part-undo.service";
 
 // What Ctrl+Z / Ctrl+Y would do for the signed-in person in a project (the toolbar shows the labels).
@@ -9,6 +9,8 @@ export async function GET(req: NextRequest) {
   if (res) return res;
   const projectId = req.nextUrl.searchParams.get("projectId");
   if (!projectId) return NextResponse.json({ error: "projectId is required" }, { status: 400 });
+  const denied = await requireOwner(projectId, session!.user.id);
+  if (denied) return denied;
   return NextResponse.json(await peekUndo(session!.user.id, projectId));
 }
 

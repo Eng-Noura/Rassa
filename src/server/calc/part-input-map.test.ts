@@ -28,7 +28,10 @@ describe("mapPartInput", () => {
     expect(all.map(check)).toEqual([true, true, true, true, true]);
   });
   it("refuses what it cannot store yet", () => {
-    expect(() => map({ partType: "PLATE", thicknessMm: 5, geometry: { width: 1, length: 1, nestShape: { kind: "circle", d: 1000 } } })).toThrow("SHAPED_PLATE");
-    expect(() => map({ partType: "PLATE", thicknessMm: 5, geometry: { width: 1, length: 1 }, areaFormula: "width*length*0.5" })).toThrow("CUSTOM_AREA");
+    expect(map({ partType: "PLATE", thicknessMm: 5, geometry: { width: 1, length: 1, nestShape: { kind: "circle", d: 1000 } } })).toMatchObject({ props: { shape: "CIRCLE" }, geometry: { source: "SHAPE" } });
+    expect(() => map({ partType: "PLATE", thicknessMm: 5, geometry: { width: 1, length: 1 }, areaFormula: "2" })).toThrow("PLATE_AREA_OUTSIDE");
+  });
+  it("keeps a typed plate area as a cut-out", () => {
+    expect(map({ partType: "PLATE", thicknessMm: 5, geometry: { width: 0.5, length: 1 }, areaFormula: "0.4" }).props).toMatchObject({ cutoutAreaM2: 0.1 });
   });
 });

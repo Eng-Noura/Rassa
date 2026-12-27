@@ -1,4 +1,6 @@
 // Nest Boost engine — DXF parsing, part separation and grid-based sheet nesting.
+import { tidyPack } from "./tidy";
+import { UNIT, boxesClear, cellSpan, isRect, type Box } from "./exact-rect";
 // Pure client-side code (uses Path2D / canvas), no server or database involved.
 
 export type Pt = [number, number];
@@ -34,6 +36,8 @@ export interface Group {
   cid?: number;
   /** Set when the row was sent from the Part List: the id of that Part List part (one part = one thing, see server/calc/nest-link.ts). */
   partId?: string;
+  /** state of the Part List part this row was built from */
+  partRev?: string;
   name: string;
   qty: number;
   /** Plate thickness in mm (0 = unknown). */
@@ -1114,6 +1118,7 @@ export function addManualPart(
   const m = groups.find(
     (g) =>
       !g.seg &&
+      !g.partId && // a Part List row keeps its own quantity
       sameGroupName(g.name, o.name) &&
       g.th === th &&
       g.material === material &&
@@ -1223,8 +1228,12 @@ export function splitNestLoops(loops: Pt[][], sc: number): { sheets: NestSheetIm
     .map((s) => {
       const inner = rest.filter((l) => !used.has(l) && boxWithin(boxOf(l), s.b, 0.1));
       inner.forEach((l) => used.add(l));
-      const parts = extractParts(inner, 1, containsLoop).map((p) => ({ ...p, box: [p.box[0] - s.b[0], p.box[1] - s.b[1], p.box[2] - s.b[0], p.box[3] - s.b[1]] as [number, number, number, number] }));
-      return { W: s.b[2] - s.b[0], H: s.b[3] - s.b[1], parts };
+      const parts = extractParts(inner, 1, containsLoop).map((p) => ({ ...p, box: [p.box[0] - s.b[0], p.box[1] - s.b[1], p.box[2] - s.b[0], p.box[3] - s.b[1]] as [number, number, number, number] }))
+        // largest first; equal shapes by position. Their areas differ only by rounding noise, which must not decide
+        // which copy becomes the 0° one
+        .sort((a, b) => Math.round(b.area) - Math.round(a.area) || Math.round(a.box[0]) - Math.round(b.box[0]) || Math.round(a.box[1]) - Math.round(b.box[1]));
+      const mm = (v: number) => Math.round(v * 1e6) / 1e6; // drop floating-point noise (800.0000000000001)
+      return { W: mm(s.b[2] - s.b[0]), H: mm(s.b[3] - s.b[1]), parts };
     });
   return { sheets, stray: rest.length - used.size };
 }
@@ -1617,8 +1626,7 @@ function seedOf(S: Settings, sh: Sheet): Seed {
   const grid = new Uint8Array(S.GW * S.GH);
   let used = 0;
   for (const it of sh.items) {
-    const cs = cellsOf(S, it.g, it.rot);
-    const [ax, ay] = cellOrigin(S, cs, it.x, it.y);
+    const { cs, ax, ay } = footprint(S, it, it.x, it.y);
     used = Math.max(used, ax + cs.maxC + 1);
     cs.rows.forEach((runs, r) => {
       const gy = ay + r;
@@ -1900,7 +1908,7 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
           if (cap > 0) {
             cap--;
             const b = rotBox(g, r);
-            const sh: Sheet = { items: [{ g, rot: r, x: (Ss.W - b.w) / 2, y: (Ss.H - b.h) / 2 }], th, material, used: 0, solo: true };
+            const sh: Sheet = { items: [{ g, rot: r, x: 0, y: 0 }], th, material, used: 0, solo: true };
             stamp(sh);
             done.push(sh);
           } else next.push(g);
@@ -1985,7 +1993,7 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       }
       const b = rotBox(g, r);
       const sh: Sheet = {
-        items: [{ g, rot: r, x: (S.W - b.w) / 2, y: (S.H - b.h) / 2 }],
+        items: [{ g, rot: r, x: 0, y: 0 }],
         th,
         material,
         used: 0,
@@ -2040,6 +2048,18 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       const lbl = material ? `${material} • ${th || "?"} mm` : `${th || "?"} mm`;
       o.onStatus(`${lbl} • iteration ${it} • sheets: ${baseSheets.length + done.length + (best ? best.sheets.length - seedIdx.length : 0)}`);
     }
+    // all-rectangle lots: an orderly layout replaces the searched one unless it would need more sheets
+    if (best && !seedIdx.length && !best.un.length && !o.shouldStop()) {
+      const tidy = tidyRectangles(S, sub, R);
+      if (tidy && tidy.length <= best.sheets.length) {
+        for (const x of tidy) {
+          x.th = th;
+          x.material = material;
+          if (lc.marks) { x.mg = S.mg; x.gp = S.gp; }
+        }
+        best = { ...best, sheets: tidy };
+      }
+    }
     if (best) {
       seedIdx.forEach((bi, j) => replaced.set(bi, best!.sheets[j]));
       done.push(...best.sheets.slice(seedIdx.length));
@@ -2050,6 +2070,25 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
   out.sheets.forEach((s) => delete s.grid);
   o.onProgress?.(1);
   return out;
+}
+
+/** Sheets packed in order, to the millimetre, when every part is a plain rectangle; null otherwise. */
+export function tidyRectangles(S: Settings, parts: Group[], rots: number[]): Sheet[] | null {
+  if (!parts.length || parts.length > 1500 || !parts.every((g) => isRect(g, 0))) return null;
+  const upright = rots.find((r) => r % 180 === 0), quarter = rots.find((r) => r % 180 === 90);
+  // every part and the sheet are widened by one gap, so that neighbours end up exactly one gap apart
+  const size = (v: number) => Math.ceil((v + S.gp) * UNIT - 1e-4);
+  const room = (v: number) => Math.floor((v - 2 * S.mg + S.gp) * UNIT + 1e-4);
+  const sizes = parts.map((g) => ({ w: size(g.w), h: size(g.h), keep: upright !== undefined, turn: quarter !== undefined }));
+  const spots = tidyPack(sizes, room(S.W), room(S.H));
+  if (!spots) return null;
+  return spots.map((list) => ({
+    items: list.map((p) => ({ g: parts[p.i], rot: p.turned ? quarter! : (upright ?? 0), x: S.mg + p.col / UNIT, y: S.mg + p.row / UNIT })),
+    th: 0,
+    material: "",
+    // as in the searched sheets: the right-most grid column that is taken
+    used: Math.max(...list.map((p) => Math.ceil((p.col + (p.turned ? sizes[p.i].h : sizes[p.i].w)) / UNIT / S.cell))),
+  }));
 }
 
 // ----------------------------------------------------- manual editing (pick up)
@@ -2227,23 +2266,50 @@ function cellsHit(a: Cells, ax: number, ay: number, b: Cells, bx: number, by: nu
   return false;
 }
 
+/** mm */
+const SLIVER = 0.25;
+
+const boxAt = (it: Item, x: number, y: number): Box => {
+  const b = rotBox(it.g, it.rot);
+  return [x, y, x + b.w, y + b.h];
+};
+
+/** The cells a part takes at (x, y). A rectangle need not sit on the grid, so its cells follow from where it really is. */
+function footprint(S: Settings, it: Item, x: number, y: number): { cs: Cells; ax: number; ay: number } {
+  if (!isRect(it.g, it.rot)) {
+    const cs = cellsOf(S, it.g, it.rot);
+    const [ax, ay] = cellOrigin(S, cs, x, y);
+    return { cs, ax, ay };
+  }
+  // Used against other shapes only (two rectangles are measured directly). Their cells are drawn on a canvas, which
+  // can miss a sliver of a cell, so the rectangle keeps a little extra.
+  const [ax, ay, w, h] = cellSpan(boxAt(it, x, y), S.gp + 2 * SLIVER, S.x0, S.cell);
+  const run = Int32Array.of(0, w - 1);
+  return { cs: { pad: 0, minC: 0, maxC: w - 1, minR: 0, maxR: h - 1, rows: Array.from({ length: h }, () => run) }, ax, ay };
+}
+
 /** True when part `it` (at x, y) would break the sheet's grid limits or share a cell with any of `oth`. */
 function gridBad(S: Settings, sh: Sheet, it: Item, x: number, y: number, oth: Other[]): boolean {
-  const cs = cellsOf(S, it.g, it.rot);
-  const [ax, ay] = cellOrigin(S, cs, x, y);
+  const { cs, ax, ay } = footprint(S, it, x, y);
+  const rect = isRect(it.g, it.rot);
   const W = sh.W ?? S.W;
   const H = sh.H ?? S.H;
   const GW = Math.floor((W - 2 * S.mg + S.gp) / S.cell);
   const GH = Math.floor((H - 2 * S.mg + S.gp) / S.cell);
   // a solo sheet has no margin / spacing grid: its bounds are checked on the bounding box (isBad / groupBad)
-  if (!sh.solo && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
+  // a rectangle is held to the edge margin by its bounding box alone (isBad / groupBad)
+  if (!sh.solo && !rect && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
   const reach = S.gp + 2 * S.cell;
   const b0 = bbox(sides(it).o);
   const b: BBox = [b0[0] + x - it.x, b0[1] + y - it.y, b0[2] + x - it.x, b0[3] + y - it.y];
   for (const o of oth) {
     if (b[0] > o.bb[2] + reach || o.bb[0] > b[2] + reach || b[1] > o.bb[3] + reach || o.bb[1] > b[3] + reach) continue;
-    const oc = cellsOf(S, o.it.g, o.it.rot);
-    const [bx, by] = cellOrigin(S, oc, o.it.x, o.it.y);
+    // two rectangles: the true distance decides
+    if (rect && isRect(o.it.g, o.it.rot)) {
+      if (!boxesClear(boxAt(it, x, y), boxAt(o.it, o.it.x, o.it.y), S.gp)) return true;
+      continue;
+    }
+    const { cs: oc, ax: bx, ay: by } = footprint(S, o.it, o.it.x, o.it.y);
     if (cellsHit(cs, ax, ay, oc, bx, by)) return true;
   }
   return false;
@@ -2329,6 +2395,7 @@ export function regap(res: OptResult, S: Settings, mg: number, gp: number): { S:
   for (const sh of res.sheets) {
     if (sh.solo || ownSet(sh)) continue; // a solo sheet has no margin / spacing grid
     for (const it of sh.items) {
+      if (isRect(it.g, it.rot)) continue; // placed to the millimetre: stays where it is
       it.x = snapV(nS, it.x);
       it.y = snapV(nS, it.y);
     }
@@ -2405,8 +2472,38 @@ function tryPos(sel: Sel, S0: Settings, x: number, y: number) {
   }
   return true;
 }
+/**
+ * How far something spanning lo…hi may move along one side of a sheet: up to the margin when it fits inside the margins,
+ * otherwise up to the raw edge. In whole grid cells when `cell` is given. A shape longer than the sheet is left alone.
+ */
+function stopAtEdges(move: number, lo: number, hi: number, size: number, mg: number, cell = 0): number {
+  const margin = hi - lo <= size - 2 * mg + 0.01 ? mg : 0;
+  let min = margin - lo, max = size - margin - hi;
+  if (cell) {
+    min = Math.ceil(min / cell - 1e-6) * cell;
+    max = Math.floor(max / cell + 1e-6) * cell;
+  }
+  return min > max ? move : Math.min(max, Math.max(min, move));
+}
+
 export function moveTo(sel: Sel, S0: Settings, tx: number, ty: number) {
   const S = effS(sel.sh, S0);
+  if (!inGhost(sel)) {
+    // the pointer may leave the sheet; the part does not
+    const b = bbox(sides(sel.it).o);
+    const mg = mgOf(sel.sh, S);
+    tx = sel.it.x + stopAtEdges(tx - sel.it.x, b[0], b[2], sel.sh.W ?? S.W, mg);
+    ty = sel.it.y + stopAtEdges(ty - sel.it.y, b[1], b[3], sel.sh.H ?? S.H, mg);
+    if (!sel.bad) {
+      // land on the last grid position inside the margin, not the nearest one, which may be just outside it
+      const grid = (t: number, at: number, lo: number, hi: number, size: number) => {
+        const v = snapV(S, t);
+        return v + (lo - at) < mg - 0.01 ? v + S.cell : v + (hi - at) > size - mg + 0.01 ? v - S.cell : v;
+      };
+      tx = grid(tx, sel.it.x, b[0], b[2], sel.sh.W ?? S.W);
+      ty = grid(ty, sel.it.y, b[1], b[3], sel.sh.H ?? S.H);
+    }
+  }
   if (sel.bad) {
     // The part is currently in an invalid spot (forced rotation): let it move
     // freely so it can be dragged out; it becomes normal again once it is valid.
@@ -2612,8 +2709,10 @@ export function moveGroup(ms: MultiSel, S0: Settings, dx: number, dy: number) {
       it.y = d.base[i][1] + cy * c;
     });
   };
-  const tx = Math.round(dx / c);
-  const ty = Math.round(dy / c);
+  const mg = mgOf(ms.sh, S);
+  const side = (move: number, i: 0 | 1, size: number) => stopAtEdges(move, Math.min(...d.obb.map((b) => b[i])), Math.max(...d.obb.map((b) => b[i + 2])), size, mg, c);
+  const tx = Math.round(side(dx, 0, ms.sh.W ?? S.W) / c);
+  const ty = Math.round(side(dy, 1, ms.sh.H ?? S.H) / c);
   if (d.bad) {
     apply(tx, ty);
     d.bad = groupBad(ms, S, tx * c, ty * c);

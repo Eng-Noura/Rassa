@@ -88,7 +88,7 @@ export function indexParts(parts: LinkedSpec[], kind: NestKind) {
 /** The values a row must show for its part (only the fields the Part List owns). */
 function expected(row: Row, part: LinkedSpec, fromPartList: boolean, kind: NestKind): Row {
   const out: Row = {};
-  out.name = fromPartList ? partListLabel(part) : part.description;
+  out.name = part.description; // same text in the Part List and in the nest
   out.material = nestMaterialOf(part.material);
   if (kind === "2D") {
     if (isNum(part.thicknessMm) && part.thicknessMm > 0) out.th = part.thicknessMm;
@@ -162,7 +162,8 @@ export function extractEdits(data: unknown, kind: NestKind, parts: LinkedSpec[],
       if (f === "name" && typeof v === "string" && v.trim()) {
         const prefix = `${part.drawingNumber} #${part.itemNo} `;
         const plain = fromPartList && v.startsWith(prefix) ? v.slice(prefix.length) : v;
-        if (plain.trim()) patch.description = plain.trim();
+        // a row still carrying the old "<drawing> #<item>" name is not an edit
+        if (plain.trim() && plain.trim() !== part.description.trim()) patch.description = plain.trim();
       } else if (f === "material") patch.material = typeof v === "string" && v.trim() ? v.trim() : PLACEHOLDER_MATERIAL;
       else if (f === "th" && isNum(v) && v > 0) patch.thicknessMm = v;
       else if (f === "profile" && typeof v === "string" && v.trim() && knownWeight(v.trim()) !== null) patch.profile = v.trim(); // an unknown weight per metre would corrupt the weight: the Part List keeps its profile
@@ -172,6 +173,35 @@ export function extractEdits(data: unknown, kind: NestKind, parts: LinkedSpec[],
     if (Object.keys(patch).length) edits.set(part.id, { ...(edits.get(part.id) ?? {}), ...patch });
   }
   return [...edits].map(([partId, patch]) => ({ partId, patch }));
+}
+
+/** How one nest row stands against the Part List (the Part List is always the right side). */
+export interface NestRowState {
+  nestRowId: number;
+  /** null: the row exists only in the nest */
+  partId: string | null;
+  label: string;
+  /** linked: same quantity. outdated: the nest shows another quantity. orphan: the part is not in the project any more. */
+  status: "linked" | "outdated" | "orphan" | "unlinked";
+  nestQty: number | null;
+  partListQty: number | null;
+}
+
+/** Read-only comparison. A row finds its part by `partId` only; names and row numbers are never used. */
+export function nestRowStates(data: unknown, kind: NestKind, parts: LinkedSpec[]): NestRowState[] {
+  const rows = (data as Record<string, unknown> | null)?.[keyOf(kind)];
+  if (!Array.isArray(rows)) return [];
+  const byId = new Map(parts.map((p) => [p.id, p]));
+  return (rows as Row[]).flatMap((row): NestRowState[] => {
+    if (!row || typeof row !== "object" || !isNum(row.id) || isDerived(row, kind)) return [];
+    const nestQty = isNum(row.qty) ? row.qty : null;
+    const name = typeof row.name === "string" ? row.name : "";
+    const partId = typeof row.partId === "string" && row.partId ? row.partId : null;
+    if (!partId) return [{ nestRowId: row.id, partId, label: name, status: "unlinked", nestQty, partListQty: null }];
+    const part = byId.get(partId);
+    if (!part) return [{ nestRowId: row.id, partId, label: name, status: "orphan", nestQty, partListQty: null }];
+    return [{ nestRowId: row.id, partId, label: part.description, status: nestQty === part.qty ? "linked" : "outdated", nestQty, partListQty: part.qty }];
+  });
 }
 
 /** Delete side (Part List -> nest): the rows of these nest ids, plus the pieces / copies that only exist because of them. */
@@ -198,6 +228,82 @@ export function removeRows(data: unknown, kind: NestKind, ids: number[], partIds
   out.result = null; // the placements / cutting plan refer to rows that are gone
   out.resS = null;
   return { data: out, removed };
+}
+
+/**
+ * After any part is edited or deleted: the nest drops every copy it took from the Part List, and all its results
+ * (current and saved). The open tool then reads the parts again from the Part List. Rows that exist only in the nest,
+ * stock sources and settings are kept. null = there was nothing to clear.
+ */
+export function clearNest(data: unknown, kind: NestKind): unknown | null {
+  const d = data as Record<string, unknown> | null;
+  const key = keyOf(kind);
+  const rows = d?.[key];
+  if (!d || !Array.isArray(rows)) return null;
+  const linked = (rows as Row[]).flatMap((r) => (typeof r?.partId === "string" && r.partId && isNum(r.id) && !isDerived(r, kind) ? [r.id] : []));
+  const kept = linked.length ? (removeRows(d, kind, linked).data as Record<string, unknown>)[key] as Row[] : (rows as Row[]);
+  const saved = Array.isArray(d.savedNests) && d.savedNests.length > 0;
+  const imported = Array.isArray(d.importedIds) && d.importedIds.length > 0;
+  if (!linked.length && !d.result && !d.resS && !saved && !imported) return null;
+  const counterKey = kind === "2D" ? "counters" : "pieceCounters";
+  const counter = d[counterKey] as { id: number; sn: number } | undefined;
+  return {
+    ...d,
+    [key]: kept,
+    // row ids keep growing; the numbers shown start again after the rows that stayed
+    ...(counter ? { [counterKey]: { id: counter.id, sn: Math.max(0, ...kept.map((r) => (isNum(r.sn) ? r.sn : 0))) } } : {}),
+    importedIds: [],
+    result: null,
+    resS: null,
+    ...(kind === "2D" ? { savedNests: [], activeNestId: null } : {}),
+  };
+}
+
+/**
+ * The guarantee that a nest never shows anything but the Part List: a row taken from a part is kept only while its
+ * stamp (`partRev`) equals the part's current one. Deleted or changed in ANY way -> the row goes, with the results,
+ * and the open tool reads the part again. `revs` = current stamp per part id. null = nothing is out of date.
+ */
+export function dropStaleRows(data: unknown, kind: NestKind, revs: Map<string, string>): unknown | null {
+  const d = data as Record<string, unknown> | null;
+  const rows = d?.[keyOf(kind)];
+  if (!d || !Array.isArray(rows)) return null;
+  const isStale = (r: Row) => typeof r?.partId === "string" && !!r.partId && !isDerived(r, kind) && revs.get(r.partId) !== r.partRev;
+  const saved = Array.isArray(d.savedNests) ? (d.savedNests as { groups?: Row[] }[]) : [];
+  const freshSaved = saved.filter((n) => !(n.groups ?? []).some(isStale));
+  const stale = (rows as Row[]).filter(isStale);
+  if (!stale.length && freshSaved.length === saved.length) return null;
+  const ids = stale.flatMap((r) => (isNum(r.id) ? [r.id] : []));
+  const out = { ...(removeRows(d, kind, ids).data as Record<string, unknown>) };
+  const gone = new Set(stale.map((r) => r.partId));
+  if (Array.isArray(out.importedIds)) out.importedIds = out.importedIds.filter((id) => !gone.has(id as string));
+  if (kind === "2D" && Array.isArray(d.savedNests)) {
+    out.savedNests = freshSaved;
+    out.activeNestId = null;
+  }
+  return out;
+}
+
+/**
+ * Nests saved before rows were named by the description alone still hold "<drawing> #<item> <description>".
+ * Returns the same nest with those names (saved nests and segment pieces too) replaced; nothing else is touched.
+ */
+export function dropLabelPrefix(data: unknown, parts: Pick<LinkedSpec, "drawingNumber" | "itemNo" | "description">[]): unknown {
+  const labels = parts.map((p) => [partListLabel(p), p.description] as const);
+  const rename = (row: Row): Row => {
+    const name = row?.name;
+    if (typeof name !== "string") return row;
+    const hit = labels.find(([label]) => name === label || name.startsWith(`${label} `));
+    return hit ? { ...row, name: hit[1] + name.slice(hit[0].length) } : row;
+  };
+  const walk = (v: unknown): unknown => {
+    if (!v || typeof v !== "object") return v;
+    const out = { ...(v as Record<string, unknown>) };
+    for (const key of ["groups", "extra", "pieces"]) if (Array.isArray(out[key])) out[key] = (out[key] as Row[]).map(rename);
+    if (Array.isArray(out.savedNests)) out.savedNests = out.savedNests.map(walk);
+    return out;
+  };
+  return walk(data);
 }
 
 /** The Part List parts that the given nest rows were sent from (1D `partId`), read from the snapshot as it was BEFORE they were removed. */

@@ -25,7 +25,7 @@ export const PERMISSIONS = {
   // Pricing & Estimation
   "pricing.view": ["ADMIN", "MANAGER", "ENGINEER", "VIEWER"],
   "pricing.edit": ["ADMIN", "MANAGER"],
-  "pricing.approve": ["ADMIN"],
+  "pricing.approve": ["ADMIN", "MANAGER"],
 
   "users.manage": ["ADMIN"],
 } as const;

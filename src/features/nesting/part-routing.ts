@@ -111,8 +111,17 @@ export function plainRectangleMm(part: { partType: string; geometry: Record<stri
   return l > 0 && w > 0 ? { l, w } : null;
 }
 
+/**
+ * The outer Length x Width of any plate, in mm. A plate with cut-outs or a typed area and no DXF is nested as this
+ * rectangle: it reserves more sheet than the real shape and is not a cutting outline. The Part List keeps the real area.
+ */
+export function plateBoxMm(part: { partType: string; geometry: Record<string, unknown> | null }): { l: number; w: number } | null {
+  return plainRectangleMm({ partType: part.partType, geometry: { ...(part.geometry ?? {}), cutoffFormula: null }, areaFormula: null });
+}
+
 /** The typed-in outline (mm) of a plate that is not a plain rectangle (circle, triangle, trapezoid, arc), or null. Lets a plate without a DXF be nested with its real shape. */
-export function nestShapeOf(part: { partType: string; geometry: Record<string, unknown> | null; areaFormula?: string | null }): NestShape | null {
+export function nestShapeOf(part: { partType: string; geometry: Record<string, unknown> | null; areaFormula?: string | null }): NestShape | ConeShape | null {
+  if (part.partType === "CONE") return coneShapeOf(part.geometry);
   if (part.partType !== "PLATE" || isBarGeometry(part.geometry)) return null;
   const g = part.geometry ?? {};
   const kept = cleanNestShape(g.nestShape);
@@ -121,10 +130,21 @@ export function nestShapeOf(part: { partType: string; geometry: Record<string, u
   return nestShapeFromFormula(part.areaFormula ?? null, num(g.width), num(g.length));
 }
 
-/** True when the part can be sent to a nesting tool: a plate with a valid DXF or a plain rectangle, or a part with a bar length. */
+export type ConeShape = { kind: "cone"; d1: number; d2: number; h: number } | { kind: "cylinder"; d: number; h: number };
+
+/** A cone is nested as its flat pattern, from the two diameters and the height as typed (no thickness correction). */
+function coneShapeOf(geometry: Record<string, unknown> | null): ConeShape | null {
+  const g = geometry ?? {};
+  const a = mm(num(g.d1)), b = mm(num(g.d2)), h = mm(num(g.height));
+  const d1 = Math.max(a, b), d2 = Math.min(a, b);
+  if (!(d1 > 0 && d2 >= 0 && h > 0)) return null;
+  return d1 === d2 ? { kind: "cylinder", d: d1, h } : { kind: "cone", d1, d2, h };
+}
+
+/** True when the part can be sent to a nesting tool: a plate with a valid DXF or an outer size, or a part with a bar length. */
 export function isNestable(part: TakeoffPartRow): boolean {
   if (part.qty <= 0) return false;
   if (isBarPlate(part)) return !("error" in partTo1DPiece(part));
-  if (part.partType === "PLATE" || part.partType === "CONE") return !!part.dxf?.valid || !!plainRectangleMm(part) || !!nestShapeOf(part);
+  if (part.partType === "PLATE" || part.partType === "CONE") return !!part.dxf?.valid || !!plateBoxMm(part) || !!nestShapeOf(part);
   return !("error" in partTo1DPiece(part));
 }

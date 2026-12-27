@@ -2,7 +2,6 @@
 // weight) in step with its group, and report weights split into fabricated steel and purchased accessories.
 // The rules themselves (quantity cascade, roll-up) are pure and live in src/server/calc/boq-groups.ts.
 
-import { ensureNestInSync } from "./nest-sync-guard";
 import { prisma } from "@/server/db/client";
 import { buildDefaultAreaFormula, computeTakeoffPart, type PartType } from "@/server/calc/takeoff";
 import {
@@ -13,6 +12,7 @@ import type { AssignPartsInput, PartGroupInput } from "@/server/validators/part-
 import { logActivity, logPartEvents } from "./activity-log.service";
 import { trackPartChange } from "./part-undo.service";
 import { isUnique } from "./prisma-errors";
+import { findLegacyParts } from "./part-store";
 
 export class PartGroupError extends Error {
   constructor(message: string, public status = 400) {
@@ -45,18 +45,14 @@ export async function resolvePartQty(projectId: string, groupId: string | null |
 export async function recalcGroupedParts(projectId: string, userId?: string): Promise<number> {
   const [nodes, parts] = await Promise.all([
     loadNodes(projectId),
-    prisma.takeoffPart.findMany({
-      where: { drawing: { projectId }, groupId: { not: null } },
-      select: { id: true, description: true, groupId: true, partType: true, qty: true, qtyPerAssembly: true, weightKg: true, geometry: true, thicknessMm: true, paintSides: true, areaFormula: true, buyWeightKg: true },
-    }),
+    findLegacyParts({ projectId, groupId: { not: null } }),
   ]);
   const updates = planPartQtyUpdates(nodes, parts);
   if (!updates.length) return 0;
   const byId = new Map(parts.map((p) => [p.id, p]));
   await prisma.$transaction(
     updates.map((u) => {
-      const p = byId.get(u.partId)!;
-      return prisma.takeoffPart.update({ where: { id: u.partId }, data: { qty: u.qty, ...recomputeFor(p, u.qty) } });
+      return prisma.takeoffPart.update({ where: { id: u.partId }, data: { quantity: u.qty } });
     }),
   );
   if (userId) {
@@ -82,10 +78,9 @@ export interface BoqData {
 }
 
 export async function getBoq(projectId: string): Promise<BoqData> {
-  await ensureNestInSync(projectId);
   const [groups, parts] = await Promise.all([
     prisma.partGroup.findMany({ where: { projectId }, orderBy: [{ sortOrder: "asc" }, { code: "asc" }] }),
-    prisma.takeoffPart.findMany({ where: { drawing: { projectId } }, select: { id: true, groupId: true, partType: true, qty: true, qtyPerAssembly: true, weightKg: true } }),
+    findLegacyParts({ projectId }),
   ]);
   const roll = rollupGroups(groups, parts);
   const counts = new Map<string, number>();
@@ -139,7 +134,7 @@ export async function updateGroup(id: string, data: PartGroupInput, userId: stri
       data: { code: data.code, name: data.name, dwgNo: data.dwgNo ?? null, qty: data.qty, remark: data.remark ?? null, parentId: data.parentId ?? null },
     });
     const changed = await recalcGroupedParts(existing.projectId, userId);
-    if (changed) await (await import("./nest-sync.service")).autoSyncAfterBoqChange(existing.projectId, userId); // lazy: nest-sync imports this file
+    if (changed) await (await import("./nest-link.service")).resetNests(existing.projectId, userId); // lazy: nest-link imports part-store
     await logActivity({ userId, action: "UPDATE", entity: "PART_GROUP", entityId: id, detail: `${group.code} — qty ${group.qty}${changed ? `, ${changed} part quantities updated` : ""}` });
     return { group, partsUpdated: changed };
   } catch (e) {
@@ -165,10 +160,7 @@ export interface AssignResult {
 }
 
 async function assignPartsCore(data: AssignPartsInput, userId: string): Promise<AssignResult> {
-  const parts = await prisma.takeoffPart.findMany({
-    where: { id: { in: data.partIds }, drawing: { projectId: data.projectId } },
-    select: { id: true, description: true, groupId: true, qty: true, qtyPerAssembly: true, partType: true, geometry: true, thicknessMm: true, paintSides: true, areaFormula: true, buyWeightKg: true },
-  });
+  const parts = await findLegacyParts({ id: { in: data.partIds }, projectId: data.projectId });
   if (parts.length !== new Set(data.partIds).size) throw new PartGroupError("Some of the selected parts do not belong to this project", 409);
 
   if (!data.groupId) {
@@ -190,10 +182,11 @@ async function assignPartsCore(data: AssignPartsInput, userId: string): Promise<
     if (qty !== p.qty) quantityChanged.push({ partId: p.id, from: p.qty, to: qty });
     return prisma.takeoffPart.update({
       where: { id: p.id },
-      data: { groupId: data.groupId, qtyPerAssembly: perAssembly, qty, ...(qty !== p.qty ? recomputeFor(p, qty) : {}) },
+      data: { groupId: data.groupId, qtyPerAssembly: perAssembly, quantity: qty },
     });
   });
   await prisma.$transaction(writes);
+  if (quantityChanged.length) await (await import("./nest-link.service")).resetNests(data.projectId, userId);
   await logActivity({ userId, action: "UPDATE", entity: "PART_GROUP", entityId: data.groupId, projectId: data.projectId, detail: `${parts.length} parts added${quantityChanged.length ? `, ${quantityChanged.length} quantities adjusted` : ""}` });
   const target = await prisma.partGroup.findUnique({ where: { id: data.groupId }, select: { code: true, name: true } });
   const qtyOf = new Map(quantityChanged.map((q) => [q.partId, q]));

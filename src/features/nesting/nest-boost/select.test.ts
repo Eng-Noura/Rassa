@@ -70,7 +70,7 @@ describe("moving the selection together", () => {
     moveGroup(ms, S, 500, 0); // back to the original row and far right: B would run into C (x 700) -> stops with the spacing left
     const gap = C.x - (B.x + 100);
     expect(gap).toBeGreaterThanOrEqual(S.gp); // never closer than the spacing
-    expect(gap).toBeCloseTo(S.gp + S.cell); // same gap the optimiser leaves (spacing rounded up to the grid)
+    expect(gap).toBeCloseTo(S.gp); // rectangles come exactly one spacing apart
     expect(B.x - A.x).toBeCloseTo(dxBefore);
     for (const it of [A, B, C]) {
       const b = bbox(sides(it).o);

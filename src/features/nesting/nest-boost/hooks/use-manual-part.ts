@@ -11,14 +11,11 @@ type Group
 import { ManualForm, EMPTY_MANUAL } from "../manual-form";
 
 import { hasNoHoleOption, isManualFormTouched, toManualShape } from "../manual-form";
-import { ensureHistoryEntry, type EnsureWorkspace } from "./ensure-history-entry";
 
 /** The "Add part by dimensions" popup: the form, the live outline built from it, and adding it to the parts list. */
-export function useManualPart({ groupsRef, counters, workspaceId, ensureWorkspace, setG, setMsg, flashRows }: {
+export function useManualPart({ groupsRef, counters, setG, setMsg, flashRows }: {
   groupsRef: React.RefObject<Group[]>;
   counters: React.RefObject<Counters>;
-  workspaceId: string;
-  ensureWorkspace: EnsureWorkspace;
   setG: (g: Group[]) => void;
   setMsg: (text: string) => void;
   flashRows: (ids: number[]) => void;
@@ -36,8 +33,6 @@ export function useManualPart({ groupsRef, counters, workspaceId, ensureWorkspac
       toast.error(mfGeo.error);
       return;
     }
-    // Nothing open: the first part starts a new entry in the user's history, like an import does.
-    if (!workspaceId) await ensureHistoryEntry(ensureWorkspace, "Manual parts", "this");
     const r = addManualPart(
       groupsRef.current,
       mfShape,

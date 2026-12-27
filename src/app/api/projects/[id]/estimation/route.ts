@@ -1,3 +1,4 @@
+import { requireOwner } from "@/server/api/project-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
 import { handle } from "@/server/api/estimation-route";
@@ -11,6 +12,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (res) return res;
   return handle(async () => {
     const { id } = await params;
+    const denied = await requireOwner(id, session!.user.id);
+    if (denied) return denied;
     const doc = can(session!.user.role, "pricing.edit") ? await getEstimateView(id, session!.user.id) : await getSavedEstimate(id);
     return NextResponse.json(doc);
   });
@@ -22,6 +25,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (res) return res;
   return handle(async () => {
     const { id } = await params;
+    const denied = await requireOwner(id, session!.user.id);
+    if (denied) return denied;
     let body: unknown;
     try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
     const input = saveEstimateSchema.parse(body);

@@ -1,7 +1,29 @@
 import type { TakeoffDrawingRow } from "@/features/takeoff/types";
-import { nestKindOf, nestShapeOf, plainRectangleMm } from "@/features/nesting/part-routing";
+import { nestKindOf, nestShapeOf, plainRectangleMm, plateBoxMm } from "@/features/nesting/part-routing";
 import { addFileParts, addManualPart, parseDXF, type Counters, type Group, type Pt } from "./engine";
 import { UNIT_SCALE } from "./nest-helpers";
+import { partRev } from "../part-rev";
+import { derived } from "@/lib/geometry/exact-geometry";
+import { SketchSchema } from "@/lib/sketch/model";
+import { sketchProfile } from "@/lib/sketch/profile";
+
+/** Outline and holes (mm) from the saved sketch of a part; null when it has none or its size no longer matches. */
+async function drawnLoops(partId: string, box: { l: number; w: number }): Promise<Pt[][] | null> {
+  try {
+    const res = await fetch(`/api/takeoff/parts/${partId}/sketch`);
+    if (!res.ok) return null;
+    const sketch = SketchSchema.safeParse(((await res.json()) as { sketch: unknown }).sketch);
+    const profile = sketch.success ? sketchProfile(sketch.data) : null;
+    if (!profile?.ok) return null;
+    const shape = derived(profile.region);
+    const sizes = [shape.extentXMm, shape.extentYMm].sort((a, b) => b - a);
+    const stored = [box.l, box.w].sort((a, b) => b - a);
+    if (sizes.some((v, i) => Math.abs(v - stored[i]) > 0.5)) return null;
+    return [shape.outline, ...shape.holes].map((loop) => loop.map((p): Pt => [p.x, p.y]));
+  } catch {
+    return null;
+  }
+}
 
 /** Turns the plates of the Part List into nest rows. `seen` and `cnt` are updated as plates are added. */
 export async function collectPartListPlates(
@@ -32,24 +54,31 @@ export async function collectPartListPlates(
       // A curved plate (Arc) typed in the Part List has no DXF: its radius / width / angle give the real outline.
       const typed = !part.dxf?.valid ? nestShapeOf(part) : null;
       if (typed) {
-        const added = addManualPart(gs, typed, { name: label, th: part.thicknessMm ?? 0, material: part.material ?? "", qty: part.qty }, cnt);
+        const added = addManualPart([], typed, { name: part.description, th: part.thicknessMm ?? 0, material: part.material ?? "", qty: part.qty }, cnt);
         if ("error" in added) { skipped.push(`${label}: ${added.error}`); continue; }
         // link the row to its Part List part, like every imported plate (name, thickness, material and quantity stay one thing)
-        gs = added.groups.map((g) => (g.id === added.id ? { ...g, partId: part.id } : g));
+        // added to an empty list and appended: two parts with the same description and shape keep a row each
+        gs = [...gs, { ...added.groups[0], partId: part.id, partRev: partRev(part) }];
         seen.add(part.id);
         ok++;
         text += `${label}: ${part.qty} pcs, ${part.material ? `${part.material}, ` : ""}${part.thicknessMm ?? "?"} mm → typed-in ${typed.kind} outline\n`;
         continue;
       }
-      // A plain Length x Width plate with no DXF is nested straight from its size (mm, scale 1).
-      const rect = !part.dxf?.valid ? plainRectangleMm(part) : null;
+      // A plate with no DXF is nested from its outer Length x Width (mm, scale 1).
+      const rect = !part.dxf?.valid ? plateBoxMm(part) : null;
+      const boxOnly = !!rect && !plainRectangleMm(part);
       if (!rect) {
         if (!part.dxf) { skipped.push(`${label}: no DXF`); continue; }
         if (!part.dxf.valid) { skipped.push(`${label}: DXF invalid`); continue; }
       }
+      // a drawn plate keeps its sketch even when no DXF was attached: nest the drawn shape, not the box around it
+      const drawn = rect && boxOnly ? await drawnLoops(part.id, rect) : null;
       let loops: Pt[][];
       let scale: number;
-      if (rect) {
+      if (drawn) {
+        loops = drawn;
+        scale = 1;
+      } else if (rect) {
         loops = [[[0, 0], [rect.l, 0], [rect.l, rect.w], [0, rect.w]]];
         scale = 1;
       } else {
@@ -58,17 +87,17 @@ export async function collectPartListPlates(
         loops = parseDXF(await r.text()).loops;
         scale = UNIT_SCALE[part.dxf?.unitsDetected ?? "mm"] ?? +units;
       }
-      const added = addFileParts(gs, loops, label, scale, cnt, {
+      const added = addFileParts(gs, loops, part.description, scale, cnt, {
         th: part.thicknessMm ?? 0,
         material: part.material ?? "",
         qty: part.qty,
         partId: part.id, // links the row to its Part List part: name, thickness, material and quantity stay one thing
       });
-      gs = added.groups;
+      gs = added.groups.map((g) => (g.partId === part.id ? { ...g, partRev: partRev(part) } : g));
       seen.add(part.id);
       ok++;
       const matLbl = part.material ? `${part.material}, ` : "";
-      text += `${label}: ${part.qty} pcs, ${matLbl}${part.thicknessMm ?? "?"} mm → ${added.count} contour(s)\n`;
+      text += `${label}: ${part.qty} pcs, ${matLbl}${part.thicknessMm ?? "?"} mm → ${boxOnly && !drawn ? "outer rectangle only (cutting needs a DXF)" : `${added.count} contour(s)`}\n`;
     }
   }
 

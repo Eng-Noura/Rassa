@@ -1,18 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit } from "@/server/api/project-guard";
+import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
 import { applyNestSync, getNestSyncStatus } from "@/server/services/nest-sync.service";
 
 // GET ?projectId= — what would change (nothing is written).
 export async function GET(req: NextRequest) {
-  const { res } = await requirePermission("takeoff.view");
+  const { session, res } = await requirePermission("takeoff.view");
   if (res) return res;
   const projectId = req.nextUrl.searchParams.get("projectId");
   if (!projectId) return NextResponse.json({ error: "projectId is required" }, { status: 400 });
+  const denied = await requireOwner(projectId, session!.user.id);
+  if (denied) return denied;
   return NextResponse.json(await getNestSyncStatus(projectId));
 }
 
-// POST { projectId } — applies the nest-side quantity changes to the BOQ and returns the remaining differences.
+// POST { projectId } — writes the Part List's values into the nests and returns the new report. Never changes the Part List.
 export async function POST(req: NextRequest) {
   const { session, res } = await requirePermission("takeoff.edit");
   if (res) return res;

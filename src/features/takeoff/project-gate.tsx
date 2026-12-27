@@ -1,6 +1,5 @@
 "use client";
 import * as React from "react";
-import { usePathname } from "next/navigation";
 import { FolderKanban, FolderPlus, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTakeoffProject } from "./project-context";
@@ -10,16 +9,13 @@ export const NEW_PROJECT_EVENT = "takeoff:new-project";
 
 /**
  * Every tab of Nesting & Costing (Part List, DXF / 1D Nesting, ... and later tanks, platforms,
- * ladders, handrails) belongs to ONE project. With no project (and no history entry) open, none of them shows its
+ * ladders, handrails) belongs to ONE project. With no project selected, none of them shows its
  * content: the person is asked to choose a project or create a new one first.
  */
 export function ProjectGate({ children }: { children: React.ReactNode }) {
-  const { workspaceId, loadingProjects } = useTakeoffProject();
-  const pathname = usePathname();
+  const { projectId, loadingProjects } = useTakeoffProject();
 
-  // 2D / 1D Nesting can be used on its own: the first import starts a standalone nest (saved in History),
-  // which can be assigned to a project at any time.
-  if (workspaceId || pathname?.startsWith("/takeoff/nesting")) return <>{children}</>;
+  if (projectId) return <>{children}</>;
 
   if (loadingProjects) {
     return (

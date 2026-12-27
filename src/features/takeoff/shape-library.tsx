@@ -1,0 +1,136 @@
+"use client";
+// Left side of Add Part: categories, search and the shape cards.
+import * as React from "react";
+import { ChevronRight, Clock, Hexagon, Pencil, Search, Shapes, Star } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
+import { LIBRARY, libraryShapes, type LibraryKey } from "./shape-catalog";
+import { BASIC, LINEAR, SHEET_METAL, type MenuItem, type OneD } from "./shape-menu";
+import { thumbMesh, type Thumb } from "./shape-3d";
+import { ShapeView3D } from "./shape-view-3d";
+import type { Stored } from "./shape-menu";
+
+const card = "relative flex min-h-[5.5rem] flex-col items-center justify-center gap-1 rounded-lg border bg-card p-1.5 text-center text-xs font-medium leading-tight outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default";
+const on = "border-primary bg-primary/10 text-primary", off = "border-border hover:bg-muted";
+const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-muted disabled:cursor-default disabled:text-muted-foreground/60 disabled:hover:bg-transparent";
+const Soon = () => <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal text-muted-foreground">Soon</span>;
+
+export function ShapeLibrary({ selected, icons, onPick, onOpen1d, onDraw, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
+  selected: string;
+  icons: Record<LibraryKey, React.ReactNode>;
+  onPick: (shape: LibraryKey) => void;
+  /** opens a cut-to-length (1D) form; left out where the part cannot change its kind */
+  onOpen1d?: (kind: OneD) => void;
+  onDraw?: () => void;
+  hide?: LibraryKey;
+  favorites: LibraryKey[];
+  recent: LibraryKey[];
+  templates: Stored[];
+  onStar: (shape: LibraryKey) => void;
+  onTemplate: (t: Stored) => void;
+  onRemoveTemplate: (name: string) => void;
+}) {
+  const [category, setCategory] = React.useState("basic");
+  const [query, setQuery] = React.useState("");
+  const searching = query.trim() !== "";
+
+  const shapeCard = (key: LibraryKey) => {
+    if (key === hide) return null;
+    const label = LIBRARY.find((s) => s.shape === key)?.label ?? key;
+    const starred = favorites.includes(key);
+    return (
+      <div key={key} className="relative">
+        <button type="button" aria-pressed={selected === key} onClick={() => onPick(key)} className={cn(card, "w-full [&_svg]:h-8 [&_svg]:w-8 [&_svg]:text-primary", selected === key ? on : off)}>
+          {icons[key]}
+          {label}
+        </button>
+        <button type="button" aria-pressed={starred} aria-label={`Favorite ${label}`} onClick={() => onStar(key)} className="absolute right-1 top-1">
+          <Star className={cn("h-3 w-3", starred ? "fill-amber-400 text-amber-500" : "text-muted-foreground/40")} />
+        </button>
+      </div>
+    );
+  };
+  const metalCard = (i: MenuItem & { thumb: Thumb; card: string }) => {
+    const ready = !!i.shapes?.some((s) => s !== hide);
+    return (
+      <button key={i.id} type="button" disabled={!ready} title={ready ? undefined : "Coming soon"} onClick={() => (i.shapes!.length > 1 && i.id !== "cylinders" ? setCategory(i.id) : onPick(i.shapes![0]))} className={cn(card, "h-24", off)}>
+        <ShapeView3D faces={thumbMesh(i.thumb)} label="" className={cn("h-14 w-full", !ready && "opacity-45")} />
+        {i.card}
+        {!ready && <Soon />}
+      </button>
+    );
+  };
+  const custom = onDraw && (
+    <button key="custom" type="button" onClick={onDraw} className={cn(card, off)}><Hexagon className="h-8 w-8 text-primary" />Custom</button>
+  );
+  const nav = (id: string, label: string, icon: React.ReactNode) => (
+    <button key={id} type="button" aria-pressed={category === id && !searching} onClick={() => { setCategory(id); setQuery(""); }} className={cn(row, category === id && !searching && "bg-primary/10 text-primary")}>
+      {icon}<span className="flex-1">{label}</span>
+    </button>
+  );
+  const picked = SHEET_METAL.find((i) => i.id === category);
+  const heading = "mb-1.5 mt-1 text-sm font-semibold text-foreground";
+  const grid = "grid grid-cols-3 gap-2 xl:grid-cols-4";
+
+  return (
+    <aside className="grid min-h-0 grid-cols-[11rem_minmax(0,1fr)] gap-3" aria-label="Shape library">
+      <nav className="min-h-0 overflow-y-auto rounded-lg border border-border p-1.5" aria-label="Categories">
+        <p className={heading}>Categories</p>
+        {nav("basic", "Basic Shapes", <Shapes className="h-4 w-4" />)}
+        {LINEAR.map((i) => (
+          <button key={i.id} type="button" disabled={!onOpen1d} onClick={() => onOpen1d?.(i.open!)} className={row}>
+            <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
+          </button>
+        ))}
+        <p className="mt-1 border-t border-border px-2 pt-2 text-xs font-semibold">Sheet Metal Development</p>
+        {SHEET_METAL.map((i) => (
+          <button key={i.id} type="button" disabled={!i.shapes?.some((s) => s !== hide)} title={i.shapes ? undefined : "Coming soon"} aria-pressed={category === i.id && !searching} onClick={() => { setCategory(i.id); setQuery(""); }} className={cn(row, category === i.id && !searching && "bg-primary/10 text-primary")}>
+            <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
+          </button>
+        ))}
+        <div className="mt-1 border-t border-border pt-1">
+          {nav("favorites", "Favorites", <Star className="h-4 w-4 text-amber-500" />)}
+          {nav("recent", "Recent", <Clock className="h-4 w-4" />)}
+        </div>
+      </nav>
+      <div className="min-h-0 overflow-y-auto pr-1">
+        <div className="relative mb-2">
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search shapes..." aria-label="Search shapes" />
+        </div>
+        {searching ? (
+          <>
+            <div className={grid}>{libraryShapes("basic", query).map((s) => shapeCard(s.shape))}</div>
+            {!libraryShapes("basic", query).length && <p className="text-xs text-muted-foreground">No shape matches “{query.trim()}”. Use Manual Drawing for other outlines.</p>}
+          </>
+        ) : category === "basic" ? (
+          <>
+            <p className={heading}>Basic Shapes</p>
+            <div className={grid}>{BASIC.map(shapeCard)}{custom}</div>
+            <p className={cn(heading, "mt-3")}>Sheet Metal Development</p>
+            <div className={grid}>{SHEET_METAL.map(metalCard)}</div>
+          </>
+        ) : category === "favorites" ? (
+          <>
+            <p className={heading}>Favorites</p>
+            {favorites.length ? <div className={grid}>{favorites.map(shapeCard)}</div> : <p className="text-xs text-muted-foreground">Press the star on a shape to keep it here.</p>}
+            <p className={cn(heading, "mt-3")}>Templates</p>
+            {!templates.length && <p className="text-xs text-muted-foreground">Use Save as Template to keep a shape with its sizes.</p>}
+            {templates.map((t) => (
+              <div key={t.name} className="mb-1 flex items-center gap-2 rounded-md border border-border p-2 text-xs">
+                <button type="button" className="flex-1 text-left font-medium" onClick={() => onTemplate(t)}><Pencil className="mr-1.5 inline h-3 w-3" />{t.name}</button>
+                <button type="button" className="text-destructive" onClick={() => onRemoveTemplate(t.name)}>Remove</button>
+              </div>
+            ))}
+          </>
+        ) : (
+          <>
+            <p className={heading}>{category === "recent" ? "Recent" : picked?.label}</p>
+            <div className={grid}>{(category === "recent" ? recent : picked?.shapes ?? []).map(shapeCard)}</div>
+            {category === "recent" && !recent.length && <p className="text-xs text-muted-foreground">Shapes you add appear here.</p>}
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}

@@ -1,14 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit } from "@/server/api/project-guard";
+import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
 import { takeoffDrawingSchema } from "@/server/validators/takeoff";
 import { createDrawing, listDrawingsForProject } from "@/server/services/takeoff.service";
 
 export async function GET(req: NextRequest) {
-  const { res } = await requirePermission("takeoff.view");
+  const { session, res } = await requirePermission("takeoff.view");
   if (res) return res;
   const projectId = req.nextUrl.searchParams.get("projectId");
   if (!projectId) return NextResponse.json({ error: "projectId is required" }, { status: 400 });
+  const denied = await requireOwner(projectId, session!.user.id);
+  if (denied) return denied;
   return NextResponse.json(await listDrawingsForProject(projectId));
 }
 

@@ -9,10 +9,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { parseDxf, extractDxfTexts } from "@/server/calc/dxf";
+import { addFileParts, parseDXF, type Group } from "@/features/nesting/nest-boost/engine";
+import { loopsToDxf } from "@/server/calc/dxf-out";
+import { drawnPlate } from "@/lib/sketch/plate";
 import { computeTakeoffPart } from "@/server/calc/takeoff";
-import { buildPartFromDxf, guessFromFileName, importableParts, type ImportRowConfig } from "@/server/calc/dxf-import";
-import { assignLabels, boxOf } from "@/server/calc/dxf-labels";
+import { buildPartFromDxf, guessFromFileName, type ImportRowConfig } from "@/server/calc/dxf-import";
 
 // A DXF is always a plate, so there is no "type" to pick here.
 // One file can hold many parts (a sheet with "5mm" / "x6" labels written on
@@ -27,6 +28,8 @@ interface Row {
   bboxW: number;
   bboxH: number;
   unitsWarning: string | null;
+  outer: Group["outer"];
+  holes: Group["holes"];
   description: string;
   side: "INTERNAL" | "EXTERNAL" | "BOTH";
   paintSides: "1" | "2";
@@ -83,11 +86,12 @@ export function DxfImportDialog({
   onOpenChange: (v: boolean) => void;
   onImported: () => void;
   /** Called when Import is pressed: asks "replace or add?" when needed and says which drawing the plates go to. null = cancelled. */
-  prepareImport: (scope: "2d") => Promise<{ target: (kind: "2D") => { drawingId: string } } | null>;
+  prepareImport: (scope: "2d") => Promise<{ target: (kind: "2D") => { drawingId: string; nextItemNo: () => number } } | null>;
 }) {
   const [rows, setRows] = React.useState<Row[]>([]);
   const [fileErrors, setFileErrors] = React.useState<{ name: string; error: string }[]>([]);
   const [busy, setBusy] = React.useState(false);
+  const [units, setUnits] = React.useState("1");
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   const counter = React.useRef(0);
@@ -110,36 +114,24 @@ export function DxfImportDialog({
       const fileKey = `f${++counter.current}`;
       let text = "";
       try { text = await file.text(); } catch { errs.push({ name: file.name, error: "Could not read file" }); continue; }
-      const parsed = parseDxf(text);
-      const parts = importableParts(parsed);
-      if (parts.length === 0) { errs.push({ name: file.name, error: parsed.errorMessage ?? "No closed geometry found" }); continue; }
+      // the reader of 2D Nesting: joins open lines into contours and counts identical shapes as one row
+      const parsed = parseDXF(text);
+      const parts = addFileParts([], parsed.loops, file.name, Number(units), { id: 1, sn: 0, color: 0 } as Parameters<typeof addFileParts>[4], { labels: parsed.labels }).groups;
+      if (parsed.unclosed.length) errs.push({ name: file.name, error: `${parsed.unclosed.length} shape(s) were not read: the outline has a gap` });
+      if (parts.length === 0) { if (!parsed.unclosed.length) errs.push({ name: file.name, error: "No closed geometry found" }); continue; }
 
       const fromName = guessFromFileName(file.name);
-      const labels = assignLabels(parts.map(boxOf), extractDxfTexts(text));
       const base = file.name.replace(/\.dxf$/i, "");
-
-      // Reading order: by thickness group, then top-to-bottom bands, then left-to-right.
-      const boxes = parts.map(boxOf);
-      const band = Math.max(1, Math.min(...boxes.map((b) => b.maxY - b.minY)));
-      const order = parts.map((_, i) => i).sort((a, b) => {
-        const ta = labels[a].thicknessMm ?? Infinity, tb = labels[b].thicknessMm ?? Infinity;
-        if (ta !== tb) return ta - tb;
-        const ra = Math.round(-(boxes[a].minY + boxes[a].maxY) / 2 / band), rb = Math.round(-(boxes[b].minY + boxes[b].maxY) / 2 / band);
-        return ra - rb || boxes[a].minX - boxes[b].minX;
-      });
-
-      for (const i of order) {
-        const p = parts[i];
-        const l = labels[i];
+      parts.forEach((p, i) => {
         const single = parts.length === 1;
-        const qty = l.qty ?? (single ? fromName.qty : undefined);
-        const thk = l.thicknessMm ?? fromName.thicknessMm;
+        const qty = p.qty > 1 || parsed.labels.length ? p.qty : single ? fromName.qty : undefined;
+        const thk = p.th > 0 ? p.th : fromName.thicknessMm;
         fresh.push({
           key: `${fileKey}#${i}`,
           fileKey, file, partIndex: i, partsInFile: parts.length,
-          areaSqm: p.areaSqm, bboxW: p.bboxWidthMm, bboxH: p.bboxHeightMm,
-          unitsWarning: single ? parsed.unitsWarning : null,
-          description: l.label ?? (single ? fromName.description : `${fromName.description || base} #${i + 1}`),
+          areaSqm: p.area / 1e6, bboxW: p.w, bboxH: p.h, outer: p.outer, holes: p.holes,
+          unitsWarning: parsed.skip.length ? `Unsupported or approximated: ${parsed.skip.join(", ")}` : null,
+          description: single ? fromName.description : `${fromName.description || base} #${i + 1}`,
           side: all.side,
           paintSides: all.paint,
           qty: String(qty ?? 1),
@@ -149,7 +141,7 @@ export function DxfImportDialog({
           material: all.material,
           status: "idle",
         });
-      }
+      });
     }
     setRows((prev) => [...prev, ...fresh]);
     setFileErrors((prev) => [...prev, ...errs]);
@@ -180,30 +172,42 @@ export function DxfImportDialog({
   async function runImport() {
     const plan = await prepareImport("2d"); // the server numbers the new parts itself
     if (!plan) return;
-    const drawingId = plan.target("2D").drawingId;
+    const target = plan.target("2D");
+    const drawingId = target.drawingId;
     setBusy(true);
     let ok = 0;
     let failed = 0;
-    // One request per FILE (all its selected parts together).
-    const byFile = new Map<string, Row[]>();
-    for (const r of importable) byFile.set(r.fileKey, [...(byFile.get(r.fileKey) ?? []), r]);
-
-    for (const group of byFile.values()) {
-      for (const r of group) patch(r.key, { status: "importing", error: undefined });
-      const form = new FormData();
-      form.append("file", group[0].file);
-      form.append("items", JSON.stringify(group.map((r) => {
+    let noDxf = "";
+    for (const r of importable) {
+      patch(r.key, { status: "importing", error: undefined });
+      try {
+        const shape = {
+          outline: r.outer.map(([x, y]) => ({ x, y })), holes: r.holes.map((h) => h.map(([x, y]) => ({ x, y }))),
+          extentXMm: r.bboxW, extentYMm: r.bboxH, areaM2: r.areaSqm,
+        };
         const c = toConfig(r);
-        return { partIndex: r.partIndex, description: c.description, side: c.side, qty: c.qty, thicknessMm: c.thicknessMm, paintSides: c.paintSides, material: c.material };
-      })));
-      const res = await fetch(`/api/takeoff/drawings/${drawingId}/import`, { method: "POST", body: form }).catch(() => null);
-      const body = (await res?.json().catch(() => null)) as { results?: { partIndex: number; ok: boolean; error?: string }[]; error?: string } | null;
-      for (const r of group) {
-        const hit = body?.results?.find((x) => x.partIndex === r.partIndex);
-        if (res?.ok && hit?.ok) { ok++; patch(r.key, { status: "done" }); }
-        else { failed++; patch(r.key, { status: "error", error: hit?.error ?? body?.error ?? "Import failed" }); }
+        const res = await fetch("/api/takeoff/parts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            drawingId, itemNo: target.nextItemNo(), description: c.description.trim(), material: c.material.trim() || null, side: c.side,
+            qty: c.qty, paintSides: c.paintSides, partType: "PLATE", thicknessMm: c.thicknessMm, geometry: drawnPlate(shape), areaFormula: null,
+          }),
+        });
+        if (!res.ok) { failed++; patch(r.key, { status: "error", error: "Failed to add the part" }); continue; }
+        const { id } = (await res.json()) as { id: string };
+        ok++;
+        patch(r.key, { status: "done" });
+        const form = new FormData();
+        form.append("file", new File([loopsToDxf(r.outer, r.holes)], `${c.description.trim().replace(/[\\/:*?"<>|]+/g, "-")}.dxf`, { type: "application/dxf" }));
+        const dxf = await fetch(`/api/takeoff/parts/${id}/dxf`, { method: "POST", body: form });
+        if (!dxf.ok) noDxf = `${dxf.status} ${(await dxf.text()).slice(0, 200)}`;
+      } catch {
+        failed++;
+        patch(r.key, { status: "error", error: "The part could not be saved" });
       }
     }
+    if (noDxf) toast.warning(`Some parts were added without their DXF: ${noDxf}`, { duration: 20000 });
     setBusy(false);
     if (ok) { toast.success(`${ok} part(s) imported`); onImported(); }
     if (failed) toast.error(`${failed} part(s) could not be imported — see the list`);
@@ -232,6 +236,14 @@ export function DxfImportDialog({
         </div>
         <input ref={inputRef} type="file" accept=".dxf" multiple className="hidden"
           onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
+
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          Drawing units (for files added next)
+          <select className="rounded-md border border-border bg-background px-2 py-1" value={units} onChange={(e) => setUnits(e.target.value)}>
+            <option value="1">mm</option>
+            <option value="25.4">inch</option>
+          </select>
+        </label>
 
         {fileErrors.length > 0 && (
           <div className="space-y-1 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">

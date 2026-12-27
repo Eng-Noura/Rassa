@@ -1,4 +1,5 @@
 "use client";
+import { deletePartsInOrder } from "./delete-parts";
 import { isNestable, nestKindOf } from "@/features/nesting/part-routing";
 import * as React from "react";
 import {
@@ -19,6 +20,7 @@ import { PART_LIST_FILE_ACCEPT, partListFileKind } from "./part-list-file";
 import { EXCEL_TEMPLATE_URL } from "./excel-import-dialog";
 import { AddPartDialog } from "./add-part-dialog";
 import { DxfImportDialog } from "./dxf-import-dialog";
+import { ElbowDialog } from "./elbow-dialog";
 import { CsvImportDialog } from "./csv-import-dialog";
 import { ExcelImportDialog } from "./excel-import-dialog";
 import { GroupSelectedDialog, type GroupKind } from "./group-selected-dialog";
@@ -118,7 +120,7 @@ export function PartsGrid({
   const [groupOpen, setGroupOpen] = React.useState(false);
   const openGroup = (k: GroupKind) => { setGroupKind(k); setGroupOpen(true); };
   const [form, setForm] = React.useState<{ open: boolean; editing: TakeoffPartRow | null; drawingId: string }>({ open: false, editing: null, drawingId: "" });
-  const [importOpen, setImportOpen] = React.useState<"dxf" | "csv" | "excel" | null>(null);
+  const [importOpen, setImportOpen] = React.useState<"dxf" | "csv" | "excel" | "elbow" | null>(null);
   // "Part List — Excel or CSV": one file picker, the file type decides which reader opens
   const partListInput = React.useRef<HTMLInputElement | null>(null);
   const downloadCsvTemplate = () => {
@@ -167,21 +169,14 @@ export function PartsGrid({
     if (mode === null) return null;
     const gone = new Set<string>();
     if (mode === "replace" && existing.length) {
-      const results = await Promise.all(
-        existing.map((r) =>
-          fetch(`/api/takeoff/parts/${r.part.id}`, { method: "DELETE" })
-            .then(async (res) => (res.ok ? ((await res.json().catch(() => ({}))) as { undoId?: string | null }).undoId ?? "" : null))
-            .catch(() => null),
-        ),
-      );
-      const failed = results.filter((x) => x === null).length;
+      const { failed, undoIds } = await deletePartsInOrder(existing.map((r) => r.part.id));
       if (failed) {
         toast.error(`${failed} of ${existing.length} existing part(s) could not be deleted — nothing was imported`);
         onChanged();
         return null;
       }
       existing.forEach((r) => gone.add(r.part.id));
-      showUndoToast(`${existing.length} existing part(s) replaced`, projectId, results.filter((x): x is string => !!x), onChanged);
+      showUndoToast(`${existing.length} existing part(s) replaced`, projectId, undoIds, onChanged);
     }
     const slots = new Map<PartKind, { id: string; next: number }>();
     for (const k of kinds) {
@@ -230,16 +225,8 @@ export function PartsGrid({
   async function handleBulkDelete() {
     setBulkDeleteLoading(true);
     const ids = [...selectedIds];
-    const results = await Promise.all(
-      ids.map((id) =>
-        fetch(`/api/takeoff/parts/${id}`, { method: "DELETE" })
-          .then(async (r) => (r.ok ? ((await r.json().catch(() => ({}))) as { undoId?: string | null }).undoId ?? "" : null))
-          .catch(() => null),
-      ),
-    );
+    const { failed, undoIds } = await deletePartsInOrder(ids);
     setBulkDeleteLoading(false);
-    const failed = results.filter((r) => r === null).length;
-    const undoIds = results.filter((r): r is string => !!r);
     if (failed) toast.error(`${failed} of ${ids.length} item(s) could not be deleted`);
     if (ids.length - failed > 0) showUndoToast(`${ids.length - failed} item(s) deleted`, projectId, undoIds, onChanged);
     setBulkDeleteOpen(false);
@@ -432,6 +419,7 @@ export function PartsGrid({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[18rem]">
                     <DropdownMenuItem onSelect={() => setImportOpen("dxf")}><FileUp className="h-3.5 w-3.5" /> DXF files — plates (2D Nesting)</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setImportOpen("elbow")}><FileUp className="h-3.5 w-3.5" /> Round elbow — segment templates</DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => partListInput.current?.click()}>
                       <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -448,7 +436,7 @@ export function PartsGrid({
                     <DropdownMenuItem onSelect={downloadCsvTemplate}><Download className="h-3.5 w-3.5" /> Download Part List template (CSV)</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-                <Button onClick={() => mainId && openAdd(mainId)} disabled={!mainId}><Plus className="h-4 w-4" /> Add Part</Button>
+                <Button variant={nestableHere.length ? "outline" : "default"} onClick={() => mainId && openAdd(mainId)} disabled={!mainId}><Plus className="h-4 w-4" /> Add Part</Button>
               </>
             ) : undefined}
           />
@@ -483,7 +471,7 @@ export function PartsGrid({
                 </>
               )}
               {tab !== "ACC" && (
-                <Button size="sm" variant="ghost" disabled={!nestableHere.length} onClick={() => sendToNesting(nestableHere)} title="Send every nestable part of this table — plates (with a valid DXF) to 2D, everything else to 1D">
+                <Button size="sm" variant="default" disabled={!nestableHere.length} onClick={() => sendToNesting(nestableHere)} title="Send every nestable part of this table — plates (with a valid DXF) to 2D, everything else to 1D">
                   <Layers className="h-3.5 w-3.5" /> Send all to Nesting ({nestableHere.length})
                 </Button>
               )}
@@ -553,6 +541,7 @@ export function PartsGrid({
           <input ref={partListInput} type="file" accept={PART_LIST_FILE_ACCEPT} className="hidden"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) takePartListFile(f); e.target.value = ""; }} />
           <DxfImportDialog open={importOpen === "dxf"} onOpenChange={(v) => !v && setImportOpen(null)} onImported={onChanged} prepareImport={prepareImport} />
+          <ElbowDialog open={importOpen === "elbow"} onOpenChange={(v) => !v && setImportOpen(null)} onImported={onChanged} prepareImport={prepareImport} />
           <CsvImportDialog open={importOpen === "csv"} onOpenChange={(v) => !v && setImportOpen(null)} onImported={onChanged} prepareImport={prepareImport} initialFile={pendingFile} onInitialFileTaken={() => setPendingFile(null)} />
           <ExcelImportDialog
             open={importOpen === "excel"}

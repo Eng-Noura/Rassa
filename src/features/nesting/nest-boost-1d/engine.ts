@@ -38,6 +38,8 @@ export interface Piece1D {
   /** Id of the Part List part this piece was sent from. Such a piece stands for exactly that part (it is never merged
    *  with another row), and Part List never takes it back as a new part. */
   partId?: string;
+  /** state of the Part List part this piece was built from */
+  partRev?: string;
   /** Set on the pieces made by splitting a part that is longer than every stock bar: "segment `index` of `total`". */
   segment?: { index: number; total: number; parentId: number; parentLength: number };
 }

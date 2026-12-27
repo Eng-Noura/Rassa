@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export function runPrismaCli(args) {
-  const r = spawnSync(`${process.env.SF_PRISMA ?? "npx prisma"} ${args.join(" ")}`, { cwd: root, shell: true, stdio: "inherit" });
+  const r = spawnSync(`${process.env.SF_PRISMA ?? "npx prisma"} ${args.join(" ")}`, { cwd: root, shell: true, stdio: "inherit", env: { ...process.env, DIRECT_URL: process.env.DATABASE_URL } });
   return r.status ?? 1;
 }
 

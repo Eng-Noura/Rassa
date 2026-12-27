@@ -8,7 +8,6 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("@/server/db/client", () => ({ prisma: h.db }));
 vi.mock("./activity-log.service", () => ({ logActivity: vi.fn() }));
-vi.mock("./nest-sync-guard", () => ({ ensureNestInSync: vi.fn() }));
 
 import { EstimationError, getSnapshot } from "./estimation.service";
 import { buildSnapshot } from "@/features/estimation/workflow";

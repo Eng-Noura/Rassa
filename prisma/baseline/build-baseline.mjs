@@ -11,7 +11,7 @@
 // Needs a working Prisma CLI (the normal `npx prisma`). SF_PRISMA overrides the command (used when the native engine
 // cannot be downloaded).
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,6 +61,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       process.exit(1);
     }
     console.log("baseline is up to date with prisma/schema.prisma");
+  } else if (readdirSync(join(root, "prisma", "migrations")).some((n) => /^\d{14}_/.test(n) && n !== BASELINE)) {
+    console.error("REFUSED — the baseline is frozen: there are migrations after it. Add a new migration instead.");
+    process.exit(1);
   } else {
     writeFileSync(baselinePath, sql);
     console.log(`wrote ${baselinePath}`);
