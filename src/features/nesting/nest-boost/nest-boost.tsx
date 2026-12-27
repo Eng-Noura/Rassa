@@ -54,7 +54,7 @@ regap,runOptimize,
 canContinueOn,
 sheetStats,
 startGroupDrag,
-startNew,syncUnplaced,snText,
+startNew,syncUnplaced,partCounts, snText,
 type Counters,
 type Group,isExact,
 type MultiSel,
@@ -1263,6 +1263,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const eFile = fileOpts.includes(fFile) ? fFile : "";
   const eTh = thOpts.some((t) => String(t) === fTh) ? fTh : "";
   const eMat = fMat === "__none__" ? (matOpts.includes("") ? fMat : "") : matOpts.includes(fMat) ? fMat : "";
+  const counts = partCounts(groups);
   const visible = groups.filter(
     (g) =>
       (!eFile || g.name === eFile) &&
@@ -1943,7 +1944,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               tabs={[
                 {
                   id: "parts",
-                  label: <>Parts &amp; quantities{groups.length > 0 && <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted-foreground">{groups.length}</span>}</>,
+                  label: <>Parts &amp; quantities{groups.length > 0 && <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted-foreground">{partCounts(groups).parts.rows}</span>}</>,
                   content: (
                     <div>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -1951,7 +1952,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               <span className="sr-only">Parts &amp; quantities</span>
               {groups.length > 0 && (
                 <span className="font-normal normal-case tracking-normal text-muted-foreground">
-                  {filtersOn ? `${visible.length} of ${groups.length} shown` : `${groups.length} part(s)`}
+                  {filtersOn
+                    ? `${visible.length} of ${groups.length} rows shown`
+                    : `${counts.parts.rows} part(s) · total qty ${counts.parts.qty}${counts.segmented ? ` — after splitting: ${counts.split.rows} part(s) · total qty ${counts.split.qty}` : ""}`}
                 </span>
               )}
             </h3>
@@ -1998,7 +2001,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
             <div className="mb-3 grid grid-cols-2 gap-2 rounded-lg border border-border bg-secondary/30 p-2 md:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] xl:items-end">
               <Field label="Description">
                 <select className={selectCls} value={eFile} onChange={(e) => setFFile(e.target.value)}>
-                  <option value="">All parts ({groups.length})</option>
+                  <option value="">All parts ({counts.parts.rows})</option>
                   {fileOpts.map((n) => (
                     <option key={n} value={n}>{n} ({groups.filter((g) => g.name === n).length})</option>
                   ))}

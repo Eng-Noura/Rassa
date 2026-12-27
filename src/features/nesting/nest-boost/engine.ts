@@ -72,6 +72,19 @@ export const isExact = (g: Pick<Group, "exact" | "shape">): boolean => g.exact ?
 /** The part number as shown to the user: "3" for a normal part, "1-2" for the 2nd piece of segmented part #1. */
 export const snText = (g: Pick<Group, "sn" | "seg">): string => g.seg?.label ?? String(g.sn);
 
+/**
+ * The two totals of the parts list. "parts" = the parts themselves (a segmented part counts once, its pieces are not extra parts);
+ * "split" = what is really cut after segmentation (the pieces instead of their original). `rows` = lines, `qty` = physical pieces.
+ */
+export function partCounts(groups: Pick<Group, "qty" | "n" | "seg">[]) {
+  const total = (list: typeof groups) => ({ rows: list.length, qty: list.reduce((s, g) => s + g.qty * (g.n ?? 1), 0) });
+  return {
+    segmented: groups.some((g) => g.seg?.role === "parent"),
+    parts: total(groups.filter((g) => g.seg?.role !== "child")),
+    split: total(groups.filter((g) => g.seg?.role !== "parent")),
+  };
+}
+
 export interface Item {
   g: Group;
   /** Rotation in degrees, counter-clockwise, 0 <= rot < 360 (any value, not only multiples of 90). */
