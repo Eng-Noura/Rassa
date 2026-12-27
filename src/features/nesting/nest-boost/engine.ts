@@ -17,6 +17,8 @@ export interface SegInfo {
   planId: string;
   /** child: id of the original part. */
   parentId?: number;
+  /** child: how many of this piece one original needs (not set = 1). */
+  perParent?: number;
   /** child: id of the piece inside the plan, e.g. "S01" or "S02a". */
   segId?: string;
   /** child: number shown in the list, "<original #>-<piece no>", e.g. "1-2". */

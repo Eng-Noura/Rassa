@@ -2,6 +2,7 @@
  * Maps the Part List form payload (lengths in METRES, thickness in mm) to the Phase 1 part model (all mm).
  * Pure: the caller resolves `materialName` to a MaterialGrade and `section` to a LinearSection row.
  */
+import { conePieces, isSplit } from "@/lib/develop/cone";
 import { elbowPlate } from "@/lib/develop/elbow";
 import type { TakeoffPartInputData } from "../validators/takeoff";
 import { normalizePlateDimensions, type SectionInput } from "../validators/part-model";
@@ -91,7 +92,17 @@ export function mapPartInput(input: TakeoffPartInputData) {
     case "CONE": {
       const { d1, d2, height } = input.geometry;
       const props = { bottomDiameterMm: mToMm(Math.max(d1, d2)), topDiameterMm: mToMm(Math.min(d1, d2)), heightMm: mToMm(height), thicknessMm: input.thicknessMm };
-      return { partType: "CONE" as const, common, materialName, props };
+      const { around = 1, along = 1 } = input.geometry;
+      if (!isSplit({ around, along })) return { partType: "CONE" as const, common, materialName, props };
+      // the outline kept for a split cone is its whole flat pattern; the pieces follow from the sizes and the split
+      const [whole] = conePieces({ d1: props.bottomDiameterMm, d2: props.topDiameterMm, h: props.heightMm, around: 1, along: 1 });
+      if (!whole) throw new Error("SHAPE_INVALID");
+      const geometry = {
+        source: "SHAPE" as const, outline: whole.outline.map(([x, y]) => ({ x, y })), holes: [],
+        extentXMm: Math.round(whole.w * 1000) / 1000, extentYMm: Math.round(whole.h * 1000) / 1000,
+        shapeParams: { kind: "CUSTOM" as const, coneSplit: { around, along } },
+      };
+      return { partType: "CONE" as const, common, materialName, props, geometry };
     }
     case "PIPE": {
       const section: SectionInput = { category: "PIPE", pipeShape: "ROUND", outerWidthMm: mToMm(input.geometry.od), wallThicknessMm: input.thicknessMm };

@@ -9,11 +9,21 @@ import type { Face } from "./shape-3d";
 
 export interface Pattern { name: string; note: string; outer: [number, number][]; holes: [number, number][][] }
 
-export function DevelopmentPanel({ patterns, empty, mesh, onDraw, onClear, onUndo, onRedo }: {
+/** Columns and width that keep every pattern inside the 288 px (h-72) drawing box. */
+function gridStyle(n: number): React.CSSProperties {
+  const cols = n <= 1 ? 1 : Math.max(2, Math.ceil(Math.sqrt(n)));
+  const rows = Math.ceil(n / cols);
+  // a figure is 4:3 with a caption of about 30 px under it
+  return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, maxWidth: n <= 1 ? "18rem" : cols * ((288 / rows - 30) * (4 / 3)) };
+}
+
+export function DevelopmentPanel({ patterns, empty, mesh, lines, onDraw, onClear, onUndo, onRedo }: {
   patterns: Pattern[];
   /** what to say when there is nothing to show */
   empty: string;
   mesh: Face[];
+  /** cut lines drawn on the 3D shape */
+  lines?: Face[];
   onDraw?: () => void;
   onClear: () => void;
   onUndo?: () => void;
@@ -29,7 +39,7 @@ export function DevelopmentPanel({ patterns, empty, mesh, onDraw, onClear, onUnd
     <button type="button" title={label} aria-label={label} disabled={!onClick} onClick={onClick} className={cn("rounded-md p-1 hover:bg-muted disabled:opacity-30 [&_svg]:h-4 [&_svg]:w-4", active && "bg-primary/10 text-primary")}>{icon}</button>
   );
   const view3d = (cls: string) => mesh.length
-    ? <ShapeView3D faces={mesh} spin label="3D preview, drag to turn" className={cls} />
+    ? <ShapeView3D faces={mesh} lines={lines} spin label="3D preview, drag to turn" className={cls} />
     : <p className="px-3 text-center text-xs text-muted-foreground">Type the sizes to see the shape.</p>;
 
   return (
@@ -70,7 +80,7 @@ export function DevelopmentPanel({ patterns, empty, mesh, onDraw, onClear, onUnd
             >
               {patterns.length ? (
                 <div className="flex h-full items-center justify-center" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
-                  <div className={cn("grid w-full", patterns.length === 1 ? "max-w-[18rem]" : patterns.length <= 4 ? "grid-cols-2" : "grid-cols-3")}>
+                  <div className="grid w-full" style={gridStyle(patterns.length)}>
                     {patterns.map((p) => (
                       <figure key={p.name}>
                         <DevelopmentPreview geo={p} />

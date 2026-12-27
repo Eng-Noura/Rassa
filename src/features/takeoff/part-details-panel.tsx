@@ -99,6 +99,7 @@ function Dimensions({ part }: { part: TakeoffPartRow }) {
           <Field label="D1 (m)">{num(g.d1) || dash}</Field>
           <Field label="D2 (m)">{num(g.d2) || dash}</Field>
           <Field label="Height (m)">{num(g.height) || dash}</Field>
+          {(num(g.around) > 1 || num(g.along) > 1) && <Field label="Split (around × along the height)">{num(g.around) || 1} × {num(g.along) || 1}</Field>}
         </>
       );
     default:

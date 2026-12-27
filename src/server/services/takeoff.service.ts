@@ -126,7 +126,9 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
   const outline = row.geometry;
   const dxf = outline?.source === "DXF" ? outline : null;
   const plate = (props.plate as { create?: { lengthMm: number; widthMm: number } } | undefined)?.create;
-  const dxfRemoved = !!dxf && (shapeReplaced || columns.partType !== row.partType || (!!plate && !sameSize(Number(dxf.extentXMm), Number(dxf.extentYMm), Number(plate.lengthMm), Number(plate.widthMm))));
+  // a DXF of the whole cone says nothing about its pieces
+  const coneSplit = !!(props.cone && props.geometry);
+  const dxfRemoved = !!dxf && (coneSplit || shapeReplaced || columns.partType !== row.partType || (!!plate && !sameSize(Number(dxf.extentXMm), Number(dxf.extentYMm), Number(plate.lengthMm), Number(plate.widthMm))));
   const keptDxf = dxf && !dxfRemoved ? dxf : null;
   const shapeParams = (props.geometry as { create?: { shapeParams?: object } } | undefined)?.create?.shapeParams;
   if (keptDxf) {

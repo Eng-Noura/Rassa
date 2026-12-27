@@ -34,7 +34,8 @@ export function toLegacyPart(row: PartRow) {
   } else if (cone) {
     partType = "CONE";
     thicknessMm = num(cone.thicknessMm);
-    geometry = { d1: m(cone.bottomDiameterMm), d2: m(cone.topDiameterMm), height: m(cone.heightMm) };
+    const split = (outlineRow?.shapeParams as { coneSplit?: { around: number; along: number } } | null | undefined)?.coneSplit;
+    geometry = { d1: m(cone.bottomDiameterMm), d2: m(cone.topDiameterMm), height: m(cone.heightMm), ...(split ? { around: split.around, along: split.along } : {}) };
   } else if (linear) {
     const s = linear.section;
     if (stored === "PIPE") {
@@ -93,7 +94,10 @@ export async function partData(input: TakeoffPartInputData) {
     props = { plate: { create: mapped.props } };
     if ("geometry" in mapped && mapped.geometry) props.geometry = { create: mapped.geometry };
   }
-  else if (mapped.partType === "CONE") props = { cone: { create: mapped.props } };
+  else if (mapped.partType === "CONE") {
+    props = { cone: { create: mapped.props } };
+    if ("geometry" in mapped && mapped.geometry) props.geometry = { create: mapped.geometry };
+  }
   else props = { accessory: { create: mapped.props } };
   return { ...common, partType: mapped.partType, materialGradeId: await gradeId(mapped.materialName), props };
 }

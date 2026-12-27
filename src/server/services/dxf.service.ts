@@ -22,6 +22,8 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
   if (!part) throw new Error("Part not found");
   if (part.partType !== "PLATE" && part.partType !== "CONE") throw new Error("A DXF can only be attached to a plate or a cone.");
 
+  if ((part.geometry?.shapeParams as { coneSplit?: unknown } | null)?.coneSplit) throw new Error("This cone is split into pieces. Set both splits to 1 before attaching a DXF.");
+
   const bytes = Buffer.from(await file.arrayBuffer());
   const result = parseDxf(bytes.toString("utf-8"));
   if (!result.valid || !result.geometry || !result.bboxWidthMm || !result.bboxHeightMm) throw new Error(result.errorMessage ?? "The DXF has no single closed outline.");

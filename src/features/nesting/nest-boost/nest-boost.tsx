@@ -26,6 +26,8 @@ import { SegmentTool } from "../segmentation/segment-tool";
 import { childrenOf, commitSegmentation, expandRemoval, patchGroup, removeSegmentation } from "../segmentation/commit";
 import type { Plan } from "../segmentation/planner";
 import { confirmElbow, elbowOf, elbowUnconfirmed } from "../segmentation/elbow-segments";
+import { coneOf, confirmCone, coneUnconfirmed } from "../segmentation/cone-segments";
+import { conePieces } from "@/lib/develop/cone";
 import { elbowPieces } from "@/lib/develop/elbow";
 import { DevelopmentPreview } from "@/features/takeoff/development-preview";
 import { decodeSnapshot, encodeSnapshot } from "./persist";
@@ -503,6 +505,16 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     setG(next);
     setElbowId(null);
     toast.success("Segments added under the elbow — run the nest.");
+  };
+
+  // the same for a split cone
+  const [coneId, setConeId] = React.useState<number | null>(null);
+  const coneRow = groups.find((g) => g.id === coneId);
+  const approveCone = () => {
+    if (coneId === null) return;
+    setG(confirmCone(groupsRef.current, coneId, counters.current));
+    setConeId(null);
+    toast.success("Pieces added under the cone — run the nest.");
   };
 
   /** "Approve" in the Segment dialog: the pieces become parts of the nest, the original stays as "Segmented". */
@@ -1393,7 +1405,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               <Scissors /> {elbowUnconfirmed(g) ? "Confirm segments" : "View segments"}
             </DropdownMenuItem>
           )}
-          {isParent && !elbowOf(g) && (
+          {coneOf(g) && (
+            <DropdownMenuItem onSelect={() => setConeId(g.id)}>
+              <Scissors /> {coneUnconfirmed(g) ? "Confirm pieces" : "View pieces"}
+            </DropdownMenuItem>
+          )}
+          {isParent && !elbowOf(g) && !coneOf(g) && (
             <>
               <DropdownMenuItem onSelect={() => setSegGroup(g)}>
                 <Scissors /> Edit segmentation
@@ -1443,6 +1460,13 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       return (
         <button type="button" onClick={() => setElbowId(g.id)} className="mt-0.5 inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 underline dark:bg-amber-950/40 dark:text-amber-200">
           CONFIRM {elbowOf(g)!.gores} SEGMENTS
+        </button>
+      );
+    }
+    if (coneUnconfirmed(g)) {
+      return (
+        <button type="button" onClick={() => setConeId(g.id)} className="mt-0.5 inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 underline dark:bg-amber-950/40 dark:text-amber-200">
+          CONFIRM {coneOf(g)!.around * coneOf(g)!.along} PIECES
         </button>
       );
     }
@@ -2414,6 +2438,31 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       <NestThicknessDialog fileImport={fileImport} />
 
       <ImportReviewDialog fileImport={fileImport} />
+
+      <Dialog open={!!coneRow} onOpenChange={(v) => !v && setConeId(null)}>
+        <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
+          {coneRow && coneOf(coneRow) && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{coneRow.name}: pieces</DialogTitle>
+                <DialogDescription>Ø{coneOf(coneRow)!.d1} / Ø{coneOf(coneRow)!.d2} × {coneOf(coneRow)!.h} mm, {coneOf(coneRow)!.around} around × {coneOf(coneRow)!.along} along the height. B1 is at the bottom. No weld or bend allowance.</DialogDescription>
+              </DialogHeader>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {conePieces(coneOf(coneRow)!).map((p) => (
+                  <figure key={p.name} className="rounded-md border border-border p-2 text-center text-xs">
+                    <DevelopmentPreview geo={{ outer: p.outline, holes: [] }} />
+                    <figcaption>{p.name}, × {coneRow.qty * p.count}</figcaption>
+                  </figure>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="secondary" onClick={() => setConeId(null)}>Close</Button>
+                {coneUnconfirmed(coneRow) && <Button onClick={approveCone}>Confirm pieces</Button>}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!elbowRow} onOpenChange={(v) => !v && setElbowId(null)}>
         <DialogContent className="max-w-3xl">

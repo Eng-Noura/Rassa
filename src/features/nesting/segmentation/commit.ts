@@ -145,7 +145,11 @@ export function patchGroup(groups: Group[], id: number, patch: Partial<Group>): 
   if (isSegParent(target)) for (const k of SHARED) if (k in patch) (shared as Record<string, unknown>)[k] = patch[k];
   return groups.map((g) => {
     if (g.id === id) return { ...g, ...own };
-    if (isSegParent(target) && g.seg?.role === "child" && g.seg.parentId === id && Object.keys(shared).length) return { ...g, ...shared };
+    if (isSegParent(target) && g.seg?.role === "child" && g.seg.parentId === id && Object.keys(shared).length) {
+      const next = { ...g, ...shared };
+      if (shared.qty !== undefined) next.qty = shared.qty * (g.seg.perParent ?? 1);
+      return next;
+    }
     return g;
   });
 }

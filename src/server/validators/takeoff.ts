@@ -66,6 +66,9 @@ const coneSchema = z.object({
     d1: z.number().positive("D1 is required"),
     d2: z.number().positive("D2 is required"),
     height: z.number().positive("Height is required"),
+    // A cone cut into pieces stays ONE part: how many pieces around it (cuts from the apex) and along its height
+    around: z.number().int().min(1).max(36).optional(),
+    along: z.number().int().min(1).max(20).optional(),
   }),
   areaFormula: z.string().max(300).optional().nullable(),
 });

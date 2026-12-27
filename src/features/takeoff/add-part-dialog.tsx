@@ -28,9 +28,10 @@ import { cleanNestShape, nestShapeFromFormula } from "./nest-shape";
 import { formFromShape } from "./shape-form";
 import type { LibraryKey } from "./shape-catalog";
 import { elbowPieces, elbowPlate, elbowProblem, type ElbowShape } from "@/lib/develop/elbow";
+import { CONE_MAX_ALONG, CONE_MAX_AROUND, conePieces, coneSplitProblem, isSplit, type ConeSpec } from "@/lib/develop/cone";
 import { DevelopmentPanel, type Pattern } from "./development-panel";
 import { GRADES, MATERIALS, splitMaterial } from "./material-grade";
-import { bend, loft, ring, tube, type Face } from "./shape-3d";
+import { bend, loft, ring, tube, type Face, cutCone } from "./shape-3d";
 import type { OneD, Stored } from "./shape-menu";
 import { usePersistentState } from "./use-persistent-state";
 import type { PartSide, PartType, TakeoffPartRow } from "./types";
@@ -65,6 +66,8 @@ interface F {
   length: string; width: string; a: string; b: string; angle: string; d1: string; d2: string; height: string; height2: string; radius: string;
   cpBy: "Chord" | "Arc" | "Angle" | "Slope"; cpCut: boolean; cpValue: string;
   hasHole: boolean; hole: string; cutouts: string;
+  /** Cone only: pieces around it and along its height ("1" = not cut). */
+  around: string; along: string;
   /** cylinders: the diameter basis has no default */
   basis: string; cutA: string; cutB: string; turn: string; seam: string;
   /** Rectangle only: cut it as a flat bar (1D) instead of nesting it on a sheet. */
@@ -80,7 +83,7 @@ interface F {
 const emptyForm = (itemNo: number, shape: F["shape"] = "Rectangle", kind1d: F["kind1d"] = "HOT_ROLLED"): F => ({
   itemNo: String(itemNo), description: "", material: "", qty: "1", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "", thk: "",
   shape, length: "", width: "", a: "", b: "", angle: "90", d1: "", d2: "", height: "", height2: "", radius: "",
-  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", cutA: "", cutB: "0", turn: "0", seam: "0",
+  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
   kind1d, profile: "", hrLength: "", kgPerM: "", paintPerM: "", od: "", pipeLength: "", unit: "pcs", unitWeight: "",
 });
 
@@ -116,6 +119,7 @@ function fromPart(part: TakeoffPartRow): { f: F; override: string | null } {
     }
   } else if (part.partType === "CONE") {
     f.shape = "Cone"; f.d1 = mmStr(g.d1); f.d2 = mmStr(g.d2); f.height = mmStr(g.height);
+    f.around = str(g.around) || "1"; f.along = str(g.along) || "1";
     customFormula();
   } else if (part.partType === "PIPE") {
     f.kind1d = "PIPE"; f.od = mmStr(g.od); f.pipeLength = mmStr(g.length);
@@ -157,6 +161,12 @@ function shapeInput(f: F): ShapeInput {
     hole: f.hasHole && !NO_HOLE.has(f.shape) ? nOrNull(f.hole) : null, cutouts: nOrNull(f.cutouts), areaOverride: null,
     basis: f.basis, cutA: nOrNull(f.cutA), cutB: nOrNull(f.cutB), turn: nOrNull(f.turn), seam: nOrNull(f.seam),
   };
+}
+
+/** The cone and how it is cut (mm). An empty box means "not cut". */
+function coneSpec(f: F): ConeSpec {
+  const pieces = (v: string) => (v.trim() === "" ? 1 : Number(v));
+  return { d1: Number(f.d1), d2: f.d2.trim() === "" ? 0 : Number(f.d2), h: Number(f.height), around: pieces(f.around), along: pieces(f.along) };
 }
 
 /** The shape drawn in the side panel (only the outline: sizes in mm). */
@@ -221,6 +231,11 @@ function build(f: F, tab: Tab): Built {
     if (cutIsFormula && f.shape !== "Rectangle") return { problem: "Type the cut-outs as a number (m²) — a formula works for a Rectangle only." };
     const r = shapeToPart(f.shape, nOrNull(f.thk), shapeInput(f));
     if (r.problem !== undefined) return { problem: r.problem };
+    if (f.shape === "Cone" && isSplit(coneSpec(f))) {
+      const split = coneSpec(f), bad = coneSplitProblem(split);
+      if (bad) return { problem: bad };
+      r.body.geometry = { ...r.body.geometry, around: split.around, along: split.along };
+    }
     if (cutIsFormula) {
       const have = (r.body.geometry.cutoffFormula as string | null) || "";
       r.body.geometry = { ...r.body.geometry, cutoffFormula: [have, cutRaw].filter(Boolean).join("+") };
@@ -403,7 +418,8 @@ export function AddPartDialog({
     let dxfFailed = false;
     // an unchanged shape keeps the DXF it has, which may be one that was uploaded by hand
     const sameOutline = !!editing?.dxf && JSON.stringify(toManual(f)) === JSON.stringify(toManual(fromPart(editing).f));
-    if (tab === "2D" && !sameOutline && f.shape !== "Rectangle" && f.shape !== "Custom" && geo && !("error" in geo) && geo.outer.length >= 3) {
+    // a split cone is nested from its sizes and split, so it takes no DXF
+    if (tab === "2D" && !sameOutline && !(f.shape === "Cone" && isSplit(coneSpec(f))) && f.shape !== "Rectangle" && f.shape !== "Custom" && geo && !("error" in geo) && geo.outer.length >= 3) {
       try {
         const saved = editing ? { id: editing.id } : ((await res.json()) as { id?: string });
         if (!saved.id) throw new Error("no id");
@@ -462,7 +478,12 @@ export function AddPartDialog({
     onOpenChange(false);
   }
 
-  const patterns: Pattern[] = showElbow
+  // a split cone shows one pattern per band instead of the whole flat pattern
+  const spec3d = tab === "2D" && !showElbow && f.shape === "Cone" && isSplit(coneSpec(f)) ? coneSpec(f) : null;
+  const bands = spec3d ? conePieces(spec3d) : [];
+  const patterns: Pattern[] = bands.length
+    ? bands.map((b) => ({ name: b.name, note: `${b.name} × ${b.count}${b.name === "B1" && bands.length > 1 ? " (bottom)" : ""}, ${(b.areaMm2 / 1e6).toFixed(3)} m² each`, outer: b.outline, holes: [] }))
+    : showElbow
     ? pieces.map((g) => ({ name: g.name, note: `${g.name}, ${g.kind} segment, seam at ${g.seam}`, outer: g.outline, holes: [] }))
     : geo && !("error" in geo) ? [{ name: "flat", note: `Net flat area ${(geo.area / 1e6).toFixed(3)} m² per piece`, outer: geo.outer, holes: geo.holes }] : [];
   const emptyNote = showElbow ? (elbow.od || elbow.thk || elbow.radius ? elbowError : "Type the sizes to see each segment.")
@@ -470,6 +491,8 @@ export function AddPartDialog({
   let mesh: Face[] = [];
   if (showElbow) { if (pieces.length) mesh = tube(bend(spec.radius, spec.angle, (spec.gores - 1) * 2).filter((_, i, a) => i === 0 || i === a.length - 1 || i % 2 === 1), spec.od / 2); }
   else if (tab === "2D") mesh = meshOf(f, patterns[0]?.outer ?? null);
+  let cuts: Face[] | undefined;
+  if (spec3d && bands.length) ({ faces: mesh, lines: cuts } = cutCone(spec3d.d1 / 2, spec3d.d2 / 2, spec3d.h, spec3d.around, spec3d.along));
 
   function pickShape(k: LibraryKey) {
     setOneD(null);
@@ -640,7 +663,7 @@ export function AddPartDialog({
           <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1")}>
             {tab === "2D" && (
               <DevelopmentPanel
-                patterns={patterns} empty={emptyNote} mesh={mesh}
+                patterns={patterns} empty={emptyNote} mesh={mesh} lines={cuts}
                 onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
                 onClear={() => { if (showElbow) setElbow(emptyElbow); else setF((p) => ({ ...emptyForm(Number(p.itemNo), p.shape, p.kind1d), material: p.material })); }}
                 onUndo={!showElbow && past.i > 0 ? () => step(-1) : undefined}
@@ -705,6 +728,15 @@ export function AddPartDialog({
                   <Field label="Height (mm)"><NumInput value={f.height} onChange={(v) => set("height", v)} /></Field>
                 </div>
                 <p className="text-xs text-muted-foreground">The cone is worked out <b>flattened</b> (unrolled): a circle sector, or a ring sector if the top Ø is more than 0.</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Pieces around (cuts from the apex)"><Input type="number" min={1} max={CONE_MAX_AROUND} step={1} value={f.around} onChange={(e) => set("around", e.target.value)} /></Field>
+                  <Field label="Pieces along the height (cuts round the cone)"><Input type="number" min={1} max={CONE_MAX_ALONG} step={1} value={f.along} onChange={(e) => set("along", e.target.value)} /></Field>
+                </div>
+                {bands.length > 0 && spec3d && (
+                  <p className="text-xs text-muted-foreground">
+                    {spec3d.around * spec3d.along} pieces per cone, cut at equal steps of the height. Still one part here; confirm the pieces in 2D Nesting. No weld or bend allowance.
+                  </p>
+                )}
               </>
             )}
             {tab === "2D" && f.shape === "Cylinder" && (

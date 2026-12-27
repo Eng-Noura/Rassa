@@ -1,23 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { Prisma } from "@prisma/client";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit, projectOf } from "@/server/api/project-guard";
+import { requireProjectEdit, projectOf, requireOwner } from "@/server/api/project-guard";
 import { prisma } from "@/server/db/client";
-import { derived, storeGeometry } from "@/lib/geometry/exact-geometry";
-import { SketchSchema } from "@/lib/sketch/model";
-import { sketchProfile } from "@/lib/sketch/profile";
+import { saveAndParseDxf, deleteDxf } from "@/server/services/dxf.service";
 
-/** The saved sketch of a part, or null when it was not drawn. */
+// Streams the stored DXF text back through our own origin so the DXF Nesting
+// tab can import it without depending on the blob host's CORS settings.
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { res } = await requirePermission("takeoff.edit");
+  const { session, res } = await requirePermission("takeoff.view");
   if (res) return res;
   const { id } = await params;
-  const row = await prisma.partGeometry.findUnique({ where: { partId: id }, select: { sketch: true } });
-  const parsed = SketchSchema.safeParse(row?.sketch);
-  return NextResponse.json({ sketch: parsed.success ? parsed.data : null });
+  const denied = await requireOwner(await projectOf.part(id), session!.user.id);
+  if (denied) return denied;
+  const part = await prisma.takeoffPart.findUnique({ where: { id }, select: { geometry: { select: { sourceFile: { select: { storagePath: true } } } } } });
+  const path = part?.geometry?.sourceFile?.storagePath;
+  if (!path) return NextResponse.json({ error: "No DXF for this part" }, { status: 404 });
+  const upstream = await fetch(path);
+  if (!upstream.ok) return NextResponse.json({ error: "Could not read the stored DXF file" }, { status: 502 });
+  return new NextResponse(await upstream.text(), {
+    headers: { "Content-Type": "application/dxf; charset=utf-8", "Cache-Control": "no-store" },
+  });
 }
 
-/** Stores the editable sketch and its exact shape on a plate. The shape is worked out here, not taken from the client. */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { session, res } = await requirePermission("takeoff.edit");
   if (res) return res;
@@ -25,16 +29,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const locked = await requireProjectEdit(await projectOf.part(id), session!.user.id);
   if (locked) return locked;
 
-  const parsed = SketchSchema.safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return NextResponse.json({ error: "The sketch is not valid." }, { status: 400 });
-  const profile = sketchProfile(parsed.data);
-  if (!profile.ok) return NextResponse.json({ error: profile.problems.join("; ") }, { status: 400 });
-  const part = await prisma.takeoffPart.findUnique({ where: { id }, select: { partType: true } });
-  if (part?.partType !== "PLATE") return NextResponse.json({ error: "A sketch can only be saved on a plate." }, { status: 400 });
+  const form = await req.formData();
+  const file = form.get("file") as File | null;
+  if (!file) return NextResponse.json({ error: "File is required" }, { status: 400 });
+  if (!file.name.toLowerCase().endsWith(".dxf")) {
+    return NextResponse.json({ error: "Only .dxf files are accepted" }, { status: 400 });
+  }
 
-  const d = derived(profile.region);
-  const json = (v: unknown) => v as Prisma.InputJsonValue;
-  const data = { source: "MANUAL" as const, outline: json(d.outline), holes: json(d.holes), exact: json(storeGeometry(profile.region)), sketch: json(parsed.data), extentXMm: d.extentXMm, extentYMm: d.extentYMm };
-  await prisma.partGeometry.upsert({ where: { partId: id }, create: { partId: id, partType: "PLATE", ...data }, update: data });
-  return NextResponse.json({ ok: true }, { status: 201 });
+  try {
+    const dxf = await saveAndParseDxf(id, file, session!.user.id);
+    return NextResponse.json(dxf, { status: 201 });
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to process DXF" }, { status: 400 });
+  }
+}
+
+export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { session, res } = await requirePermission("takeoff.edit");
+  if (res) return res;
+  const { id } = await params;
+  const locked = await requireProjectEdit(await projectOf.part(id), session!.user.id);
+  if (locked) return locked;
+  await deleteDxf(id, session!.user.id);
+  return NextResponse.json({ ok: true });
 }
