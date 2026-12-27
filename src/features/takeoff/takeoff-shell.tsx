@@ -3,7 +3,6 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { TakeoffProjectProvider } from "./project-context";
-import { ProjectLockBanner, ProjectLockProvider } from "./project-lock";
 import { WorkspaceBar } from "./workspace-bar";
 import { ProjectGate } from "./project-gate";
 
@@ -66,15 +65,12 @@ function TakeoffTopBar({ showPricing }: { showPricing: boolean }) {
 export function TakeoffShell({ children, showPricing = false }: { children: React.ReactNode; showPricing?: boolean }) {
   return (
     <TakeoffProjectProvider>
-      <ProjectLockProvider>
-        {/* The whole page (project header, tabs, lock banner, content) makes room for the Part Details panel,
+        {/* The whole page (project header, tabs, content) makes room for the Part Details panel,
             which sets data-part-details="open" while it is shown */}
         <div className="space-y-6 transition-[margin] duration-300 motion-reduce:transition-none lg:has-[[data-part-details=open]]:mr-[25.5rem]">
           <TakeoffTopBar showPricing={showPricing} />
-          <ProjectLockBanner />
           <ProjectGate>{children}</ProjectGate>
         </div>
-      </ProjectLockProvider>
     </TakeoffProjectProvider>
   );
 }

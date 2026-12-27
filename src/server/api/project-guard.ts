@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-import { lockedMessage } from "@/server/calc/project-lock";
-import { acquireForWrite, getStatus } from "@/server/services/project-lock.service";
 import { prisma } from "@/server/db/client";
 
 /**
@@ -14,20 +12,11 @@ export async function requireOwner(projectId: string | null | undefined, userId:
 }
 
 /**
- * Call after `requirePermission` in every route that changes a project's Part List or nests. Takes the project's edit lock
- * for this person (or renews it); returns the 423 response to send when somebody else is editing, else null.
- *
- *   const locked = await requireProjectEdit(projectId, session!.user.id);
- *   if (locked) return locked;
+ * Call after `requirePermission` in every route that changes a project's Part List or nests. A project belongs to one user,
+ * so there is no edit lock: being its owner is all it takes.
  */
-export async function requireProjectEdit(projectId: string | null | undefined, userId: string, opts: { take?: boolean } = {}): Promise<NextResponse | null> {
-  if (!projectId) return null;
-  const denied = await requireOwner(projectId, userId);
-  if (denied) return denied;
-  // `take: false` = only refuse while somebody else holds it, without taking it (automatic syncs that run when a page opens)
-  const status = opts.take === false ? await getStatus(projectId, userId) : (await acquireForWrite(projectId, userId)).ok ? null : (await getStatus(projectId, userId));
-  if (!status || !status.holder || status.mine || status.editor) return null;
-  return NextResponse.json({ error: lockedMessage(status.holder.name), code: "PROJECT_LOCKED", holder: status.holder }, { status: 423 });
+export async function requireProjectEdit(projectId: string | null | undefined, userId: string, _opts?: { take?: boolean }): Promise<NextResponse | null> {
+  return requireOwner(projectId, userId);
 }
 
 /** The project a Part List entity belongs to (null = not found: let the route answer 404 itself). */
