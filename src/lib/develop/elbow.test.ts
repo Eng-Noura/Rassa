@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { elbowGores } from "./elbow";
+import { elbowGores, elbowPieces, elbowPlate } from "./elbow";
 
 describe("elbowGores", () => {
   const gores = elbowGores({ od: 508, thk: 8, radius: 750, angle: 90, gores: 4 });
@@ -14,5 +14,17 @@ describe("elbowGores", () => {
     const total = gores.reduce((sum, _, i) => sum + height(i, quarter), 0);
     expect(total).toBeCloseTo(2 * 3 * 750 * Math.tan((15 * Math.PI) / 180), 6);
     expect(Math.max(...gores[0].outline.map((p) => p[0]))).toBeCloseTo(Math.PI * 500, 6);
+  });
+});
+
+describe("elbowPlate", () => {
+  const spec = { od: 508, thk: 8, radius: 762, angle: 90, gores: 4 };
+  it("keeps every segment on the mean diameter and their true area on one plate", () => {
+    const p = elbowPieces(spec);
+    expect(p.map((g) => g.name)).toEqual(["G1", "G2", "G3", "G4"]);
+    for (const g of p) expect(g.w).toBeCloseTo(Math.PI * 500, 3);
+    const centreline = 2 * 3 * 762 * Math.tan(Math.PI / 12);
+    expect(elbowPlate(spec).netAreaM2).toBeCloseTo((Math.PI * 500 * centreline) / 1e6, 2);
+    expect(elbowPieces({ ...spec, radius: 100 })).toEqual([]);
   });
 });

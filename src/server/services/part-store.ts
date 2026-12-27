@@ -21,12 +21,14 @@ export function toLegacyPart(row: PartRow) {
   let geometry: Record<string, unknown> = { unit: "pcs", unitWeightKg: accessory?.unitWeightKg == null ? null : Number(accessory.unitWeightKg) };
   let thicknessMm: number | null = null;
   // a circle / triangle / trapezoid / arc: the shape and the area formula it was saved with
-  const shaped = plate ? (outlineRow?.shapeParams as { nestShape?: unknown; areaFormula?: string } | null | undefined) : null;
+  const shaped = plate ? (outlineRow?.shapeParams as { nestShape?: unknown; elbow?: unknown; areaFormula?: string } | null | undefined) : null;
   if (plate) {
     partType = "PLATE";
     thicknessMm = num(plate.thicknessMm);
     const cut = num(plate.cutoutAreaM2);
-    geometry = shaped?.nestShape
+    geometry = shaped?.elbow
+      ? { width: m(plate.widthMm), length: m(plate.lengthMm), cutoffFormula: null, elbow: shaped.elbow }
+      : shaped?.nestShape
       ? { width: m(plate.widthMm), length: m(plate.lengthMm), cutoffFormula: null, nestShape: shaped.nestShape }
       : { width: m(plate.widthMm), length: m(plate.lengthMm), cutoffFormula: cut > 0 ? String(cut) : null };
   } else if (cone) {
