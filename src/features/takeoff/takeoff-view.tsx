@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { Trash2, History, Undo2, Redo2, FolderKanban, FileSpreadsheet, FileText, ListTree, Target } from "lucide-react";
+import { Trash2, History, Undo2, Redo2, FolderKanban, FileSpreadsheet, Download, ChevronDown, ListTree, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PartsGrid } from "./parts-grid";
@@ -11,7 +11,8 @@ import { useUndoRedo } from "./use-undo-redo";
 import { GroupingsPanel } from "./groupings-panel";
 import type { GroupingsData } from "@/server/services/part-grouping.service";
 import { sideAreas } from "./side-areas";
-import { buildExportModel, buildWorkbook, describeTabFilters, toCsv } from "./parts-export";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { buildExportModel, buildWorkbook, describeTabFilters } from "./parts-export";
 import { TABS, TAB_IDS, tabOf, type TabId } from "./part-table-model";
 import { assemblyScope, dropStaleFilters, emptyFilters, filtersActive as hasActiveFilters, matchesFilters, type PartFilters } from "./part-filters";
 import { useTakeoffProject } from "./project-context";
@@ -148,25 +149,21 @@ export function TakeoffView({ canCreate: mayCreate, canDelete: mayDelete }: { ca
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
-  async function exportParts(kind: "xlsx" | "csv") {
+  async function exportParts() {
     if (allVisibleParts.length === 0 || exporting) return;
     setExporting(true);
     try {
       const model = buildExportModel(filteredDrawings, groupings);
       const day = new Date().toISOString().slice(0, 10);
       const base = `PartList_${(selectedProject?.number ?? "project").replace(/[^\w.-]+/g, "_")}${filtersActive ? "_filtered" : ""}_${day}`;
-      if (kind === "csv") {
-        saveBlob(new Blob([toCsv(model)], { type: "text/csv;charset=utf-8" }), `${base}.csv`);
-      } else {
-        const ExcelJS = (await import("exceljs")).default;
-        const wb = buildWorkbook(ExcelJS, model, {
-          title: `Part List — ${selectedProject ? `${selectedProject.number} ${selectedProject.name}` : "project"}`,
-          filter: describeTabFilters(TABS.map((t) => ({ label: t.title, filters: filters[t.id] })), groupings, drawings),
-          date: day,
-        });
-        const buf = await wb.xlsx.writeBuffer();
-        saveBlob(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${base}.xlsx`);
-      }
+      const ExcelJS = (await import("exceljs")).default;
+      const wb = buildWorkbook(ExcelJS, model, {
+        title: `Part List — ${selectedProject ? `${selectedProject.number} ${selectedProject.name}` : "project"}`,
+        filter: describeTabFilters(TABS.map((t) => ({ label: t.title, filters: filters[t.id] })), groupings, drawings),
+        date: day,
+      });
+      const buf = await wb.xlsx.writeBuffer();
+      saveBlob(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${base}.xlsx`);
     } catch {
       toast.error("Could not create the export file");
     } finally {
@@ -218,12 +215,16 @@ export function TakeoffView({ canCreate: mayCreate, canDelete: mayDelete }: { ca
             {stat("Total External", <>{fmt(grandExternalArea, 3)} m²</>)}
             {stat("Total Internal", <>{fmt(grandInternalArea, 3)} m²</>)}
             <span className="ml-auto flex gap-2">
-              <Button size="sm" variant="outline" disabled={exporting || allVisibleParts.length === 0} onClick={() => exportParts("xlsx")} title={filtersActive ? "Export the filtered parts, grouped by assembly, to Excel" : "Export all parts, grouped by assembly, to Excel"}>
-                <FileSpreadsheet className="h-3.5 w-3.5 text-green-600" /> Excel
-              </Button>
-              <Button size="sm" variant="outline" disabled={exporting || allVisibleParts.length === 0} onClick={() => exportParts("csv")} title={filtersActive ? "Export the filtered parts to CSV (one row per part)" : "Export all parts to CSV (one row per part)"}>
-                <FileText className="h-3.5 w-3.5" /> CSV
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" disabled={exporting || allVisibleParts.length === 0}><Download className="h-4 w-4" /> Export <ChevronDown className="h-3.5 w-3.5 opacity-70" /></Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-[14rem]">
+                  <DropdownMenuItem onSelect={() => exportParts()} title={filtersActive ? "Export the filtered parts, grouped by assembly, to Excel" : "Export all parts, grouped by assembly, to Excel"}>
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-green-600" /> Excel (.xlsx)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </span>
           </div>
 
