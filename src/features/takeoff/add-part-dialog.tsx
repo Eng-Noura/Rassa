@@ -23,6 +23,8 @@ import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
 import type { Sketch } from "@/lib/sketch/model";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
+import type { LibraryKey } from "./shape-catalog";
+import { ElbowPanel, emptyElbow, type ElbowForm } from "./elbow-panel";
 import { DevelopmentPreview } from "./development-preview";
 import type { PartSide, PartType, TakeoffPartRow } from "./types";
 
@@ -37,9 +39,11 @@ const TrapezoidIcon = () => <Svg><path d="M7 5h10l4 14H3z" /></Svg>;
 const ConeIcon = () => <Svg><path d="M12 3 4 18" /><path d="M12 3l8 15" /><ellipse cx="12" cy="18" rx="8" ry="3" /></Svg>;
 const CylinderIcon = () => <Svg><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" /></Svg>;
 const CylPartIcon = () => <Svg><path d="M5 6c4-2 10-2 14 0v12c-4-2-10-2-14 0z" /><path d="M5 6c4 2 10 2 14 0" /></Svg>;
+const ElbowIcon = () => <Svg><path d="M4 21v-5C4 9 9 4 16 4h5v6h-5c-4 0-6 2-6 6v5z" /><path d="m7 8 4 4M14 4v6" /></Svg>;
 const ArcIcon = () => <Svg><path d="M2.5 15C6 7 18 7 21.5 15l-4 1.5C15 12 9 12 6.5 16.5z" /></Svg>;
 
-const SHAPE_ICONS: Record<ShapeName, React.ReactNode> = {
+const SHAPE_ICONS: Record<LibraryKey, React.ReactNode> = {
+  Elbow: <ElbowIcon />,
   Rectangle: <Square />, Triangle: <TriangleIcon />, Trapezoid: <TrapezoidIcon />, Circle: <CircleIcon />,
   Cone: <ConeIcon />, Cylinder: <CylinderIcon />, "Cylinder part": <CylPartIcon />, Arc: <ArcIcon />,
 };
@@ -220,6 +224,10 @@ export function AddPartDialog({
   const [formulaOverride, setFormulaOverride] = React.useState<string | null>(null);
   const [formulaUnlocked, setFormulaUnlocked] = React.useState(false);
   const sections = useSteelSections();
+  // the elbow has its own sizes; they are kept while other shapes are looked at
+  const [elbowOn, setElbowOn] = React.useState(false);
+  const [elbow, setElbow] = React.useState<ElbowForm>(emptyElbow);
+  const showElbow = tab === "2D" && !editing && elbowOn;
   // the drawing tab stays mounted once opened, so switching tabs keeps the sketch; closing the window drops it
   const [mode, setMode] = React.useState<"size" | "draw">("size");
   const [drawn, setDrawn] = React.useState(false);
@@ -250,6 +258,8 @@ export function AddPartDialog({
     setFullScreen(false);
     setSketched(null);
     setSaved(null);
+    setElbowOn(false);
+    setElbow(emptyElbow);
     if (!editing || tab !== "2D") return;
     // a part that was drawn opens on its drawing
     let alive = true;
@@ -419,12 +429,13 @@ export function AddPartDialog({
         <div className={cn("grid grid-cols-1 gap-4", tab === "2D" && "lg:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-cols-[19rem_minmax(0,1fr)_23rem]")}>
           {tab === "2D" && (
             <ShapeLibrary
-              selected={f.shape} icons={SHAPE_ICONS}
-              onPick={(k) => { set("shape", k); setFormulaOverride(null); setFormulaUnlocked(false); }}
+              selected={showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing ? "Elbow" : undefined}
+              onPick={(k) => { setElbowOn(k === "Elbow"); if (k !== "Elbow") { set("shape", k); setFormulaOverride(null); setFormulaUnlocked(false); } }}
               onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
             />
           )}
-          <div className="min-w-0 space-y-3">
+          {showElbow && <ElbowPanel form={elbow} onChange={setElbow} drawingId={drawingId} nextItemNo={nextItemNo} onCancel={() => onOpenChange(false)} onAdded={() => { onSaved(); onOpenChange(false); }} />}
+          {!showElbow && <div className="min-w-0 space-y-3">
             {/* ---------------- 2D sizes ---------------- */}
             {tab === "2D" && f.shape === "Custom" && (
               <div className="grid grid-cols-2 gap-2">
@@ -636,9 +647,9 @@ export function AddPartDialog({
             )}
 
             {tab !== "2D" && calculations}
-          </div>
+          </div>}
 
-          {tab === "2D" && (
+          {tab === "2D" && !showElbow && (
             <div className="min-w-0 space-y-3 self-start">
               <section className="rounded-lg border border-border bg-secondary/30 p-3">
                 <h3 className="text-xs font-medium">2D development</h3>
@@ -660,13 +671,13 @@ export function AddPartDialog({
 
         {touched && "problem" in built && tab !== "2D" && <p className="text-xs text-amber-700 dark:text-amber-300">{built.problem}</p>}
 
-        <DialogFooter>
+        {!showElbow && <DialogFooter>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
           {!editing && <Button variant="outline" disabled={!ok || busy} onClick={() => void save(true)} title="Add this part and keep the window open for the next one">Add &amp; add another</Button>}
           <Button disabled={!ok || busy} onClick={() => void save(false)}>
             {busy ? <Loader2 className="animate-spin" /> : editing ? null : <Plus />} {editing ? "Save changes" : "Add part"}
           </Button>
-        </DialogFooter>
+        </DialogFooter>}
         </>)}
       </DialogContent>
     </Dialog>

@@ -5,15 +5,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { drawnPlate } from "@/lib/sketch/plate";
 import { elbowGores, elbowProblem, type Gore } from "@/lib/develop/elbow";
-import { loopsToDxf } from "@/server/calc/dxf-out";
+import { addElbowParts, elbowPieces } from "./elbow-parts";
 
 const size = (g: Gore) => {
   const x = g.outline.map((p) => p[0]), y = g.outline.map((p) => p[1]);
   return { w: Math.max(...x), h: Math.max(...y) };
 };
-const areaMm2 = (g: Gore) => Math.abs(g.outline.reduce((sum, p, i) => { const q = g.outline[(i + 1) % g.outline.length]; return sum + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
 
 export function ElbowDialog({ open, onOpenChange, onImported, prepareImport }: {
   open: boolean;
@@ -32,28 +30,8 @@ export function ElbowDialog({ open, onOpenChange, onImported, prepareImport }: {
     if (!plan) return;
     const target = plan.target("2D");
     setBusy(true);
-    let done = 0;
-    try {
-      for (const g of gores) {
-        const { w, h } = size(g);
-        const name = `${form.name.trim()} ${g.name} (seam at ${g.seam})`;
-        const shape = { outline: g.outline.map(([x, y]) => ({ x, y })), holes: [], extentXMm: w, extentYMm: h, areaM2: areaMm2(g) / 1e6 };
-        const res = await fetch("/api/takeoff/parts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ drawingId: target.drawingId, itemNo: target.nextItemNo(), description: name, material: form.material.trim() || null, qty: Number(form.qty), partType: "PLATE", thicknessMm: spec.thk, geometry: drawnPlate(shape), areaFormula: null }),
-        });
-        if (!res.ok) break;
-        const { id } = (await res.json()) as { id: string };
-        done++;
-        const file = new FormData();
-        file.append("file", new File([loopsToDxf(g.outline, [])], `${name.replace(/[\\/:*?"<>|]+/g, "-")}.dxf`, { type: "application/dxf" }));
-        const dxf = await fetch(`/api/takeoff/parts/${id}/dxf`, { method: "POST", body: file });
-        if (!dxf.ok) toast.warning(`${name} was added without its DXF (${dxf.status}).`);
-      }
-    } catch {
-      /* reported below */
-    }
+    const { added: done, noDxf } = await addElbowParts(elbowPieces(spec), { drawingId: target.drawingId, nextItemNo: target.nextItemNo, name: form.name, thk: spec.thk, qty: Number(form.qty), material: form.material });
+    if (noDxf.length) toast.warning(`Added without a DXF: ${noDxf.join(", ")}`);
     setBusy(false);
     if (done) onImported();
     if (done === gores.length) { toast.success(`${done} elbow segments added`); onOpenChange(false); }

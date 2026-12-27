@@ -1,15 +1,19 @@
 // The shapes the Add Part library offers. Only shapes that can really be added are listed: no placeholder cards.
 import type { ShapeName } from "./parts-excel";
 
-export type CategoryId = "basic" | "cylinders" | "cones";
+export type CategoryId = "basic" | "cylinders" | "cones" | "elbows";
+
+/** An elbow is several plates, so it is not one of the By Dimensions shapes. */
+export type LibraryKey = ShapeName | "Elbow";
 
 export const CATEGORIES: { id: CategoryId; label: string }[] = [
   { id: "basic", label: "Basic shapes" },
   { id: "cylinders", label: "Cylinders" },
   { id: "cones", label: "Cones" },
+  { id: "elbows", label: "Elbows" },
 ];
 
-export interface LibraryShape { shape: ShapeName; label: string; category: CategoryId; keywords: string }
+export interface LibraryShape { shape: LibraryKey; label: string; category: CategoryId; keywords: string }
 
 export const LIBRARY: LibraryShape[] = [
   { shape: "Rectangle", label: "Rectangle", category: "basic", keywords: "plate square flat bar" },
@@ -20,6 +24,7 @@ export const LIBRARY: LibraryShape[] = [
   { shape: "Cylinder", label: "Cylinder", category: "cylinders", keywords: "shell tube rolled" },
   { shape: "Cylinder part", label: "Cylinder part", category: "cylinders", keywords: "curved half segment rolled" },
   { shape: "Cone", label: "Cone", category: "cones", keywords: "frustum truncated reducer conical end" },
+  { shape: "Elbow", label: "Elbow", category: "elbows", keywords: "segmented bend gore lobster back duct pipe" },
 ];
 
 /** A search looks in every category; without one, only the chosen category is listed. */

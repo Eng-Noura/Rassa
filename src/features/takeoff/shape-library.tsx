@@ -4,15 +4,16 @@ import * as React from "react";
 import { Pencil, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { ShapeName } from "./parts-excel";
-import { CATEGORIES, categoryOf, libraryShapes, type CategoryId } from "./shape-catalog";
+import { CATEGORIES, categoryOf, libraryShapes, type CategoryId, type LibraryKey } from "./shape-catalog";
 
 const card = "flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-lg border p-2 text-center text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [&_svg]:h-7 [&_svg]:w-7";
 
-export function ShapeLibrary({ selected, icons, onPick, onDraw }: {
+export function ShapeLibrary({ selected, icons, onPick, onDraw, hide }: {
   selected: string;
-  icons: Record<ShapeName, React.ReactNode>;
-  onPick: (shape: ShapeName) => void;
+  icons: Record<LibraryKey, React.ReactNode>;
+  onPick: (shape: LibraryKey) => void;
+  /** a shape that cannot be chosen here */
+  hide?: LibraryKey;
   /** opens Manual Drawing; left out where the part cannot be drawn */
   onDraw?: () => void;
 }) {
@@ -21,7 +22,7 @@ export function ShapeLibrary({ selected, icons, onPick, onDraw }: {
   // an edited part is loaded after the window opens: follow it to its category
   const [seen, setSeen] = React.useState(selected);
   if (seen !== selected) { setSeen(selected); setCategory(categoryOf(selected)); }
-  const shapes = libraryShapes(category, query);
+  const shapes = libraryShapes(category, query).filter((s) => s.shape !== hide);
   const searching = query.trim() !== "";
 
   return (
@@ -31,7 +32,7 @@ export function ShapeLibrary({ selected, icons, onPick, onDraw }: {
         <Input className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search shapes" aria-label="Search shapes" />
       </div>
       <div className="flex flex-wrap gap-1">
-        {CATEGORIES.map((c) => (
+        {CATEGORIES.filter((c) => libraryShapes(c.id, "").some((s) => s.shape !== hide)).map((c) => (
           <button
             key={c.id} type="button" aria-pressed={!searching && category === c.id}
             onClick={() => { setCategory(c.id); setQuery(""); }}

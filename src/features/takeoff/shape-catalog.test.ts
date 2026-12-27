@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { CATEGORIES, LIBRARY, categoryOf, libraryShapes } from "./shape-catalog";
 
 describe("shape library", () => {
-  it("offers every shape of the By Dimensions form once", () => {
-    expect(LIBRARY.map((s) => s.shape).sort()).toEqual(["Arc", "Circle", "Cone", "Cylinder", "Cylinder part", "Rectangle", "Trapezoid", "Triangle"]);
+  it("offers every By Dimensions shape and the elbow once", () => {
+    expect(LIBRARY.map((s) => s.shape).sort()).toEqual(["Arc", "Circle", "Cone", "Cylinder", "Cylinder part", "Elbow", "Rectangle", "Trapezoid", "Triangle"]);
   });
   it("has no empty category", () => {
     for (const c of CATEGORIES) expect(libraryShapes(c.id, "").length).toBeGreaterThan(0);
@@ -11,7 +11,7 @@ describe("shape library", () => {
   it("searches all categories by name and keyword", () => {
     expect(libraryShapes("basic", "frustum").map((s) => s.shape)).toEqual(["Cone"]);
     expect(libraryShapes("cones", "  CYL part ").map((s) => s.shape)).toEqual(["Cylinder part"]);
-    expect(libraryShapes("basic", "elbow")).toEqual([]);
+    expect(libraryShapes("basic", "breeches")).toEqual([]);
   });
   it("opens a stored part on its own category", () => {
     expect(categoryOf("Cone")).toBe("cones");
