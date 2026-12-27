@@ -2,11 +2,20 @@
 // which is not enough to draw it, so a plate without a DXF used to stay "needs a DXF" and never reach 2D Nesting. This keeps the numbers
 // the person typed (geometry.nestShape), so the nest can draw the real outline. Pure: no React, no database.
 
+import { developMiter, type MiterShape } from "@/lib/develop/miter";
+
 export type NestShape =
   | { kind: "circle"; d: number; hole?: number }
   | { kind: "triangle"; a: number; b: number; angle: number; hole?: number }
   | { kind: "trapezoid"; a: number; b: number; h: number; right?: boolean; hole?: number }
-  | { kind: "arc"; r: number; w: number; angle: number; hole?: number };
+  | { kind: "arc"; r: number; w: number; angle: number; hole?: number }
+  | { kind: "cylinder"; d: number; h: number; given?: Given; hole?: undefined }
+  | MiterShape
+  /** a piece of cylinder (`h2`: cut at a slant); `v` is the flat (arc) length, `typed` how the person gave it. No hole. */
+  | { kind: "cylpart"; r: number; h: number; h2?: number; by: "arc"; v: number; typed?: CylTyped; given?: Given; hole?: undefined };
+/** The diameter (cylinder) or radius (part of one) as the person gave it; `d` / `r` above are on the mean surface. */
+export type Given = { v: number; basis: "inside" | "outside" | "mean"; t: number };
+export type CylTyped = { by: "Chord" | "Angle" | "Slope"; v: number };
 
 const num = (v: unknown): number => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
 const pos = (v: unknown) => num(v) > 0;
@@ -21,8 +30,24 @@ export function cleanNestShape(raw: unknown): NestShape | null {
     case "triangle": return pos(s.a) && pos(s.b) && num(s.angle) > 0 && num(s.angle) < 180 ? { kind: "triangle", a: num(s.a), b: num(s.b), angle: num(s.angle), ...hole } : null;
     case "trapezoid": return pos(s.a) && pos(s.b) && pos(s.h) ? { kind: "trapezoid", a: num(s.a), b: num(s.b), h: num(s.h), ...(s.right ? { right: true } : {}), ...hole } : null;
     case "arc": return num(s.r) >= 0 && pos(s.w) && num(s.angle) > 0 && num(s.angle) <= 360 ? { kind: "arc", r: num(s.r), w: num(s.w), angle: num(s.angle), ...hole } : null;
+    case "miter": {
+      const m: MiterShape = { kind: "miter", d: num(s.d), basis: s.basis as MiterShape["basis"], t: num(s.t), len: num(s.len), a1: num(s.a1), a2: num(s.a2), turn: num(s.turn), seam: num(s.seam) };
+      return "error" in developMiter(m) ? null : m;
+    }
+    case "cylinder": return pos(s.d) && pos(s.h) ? { kind: "cylinder", d: num(s.d), h: num(s.h), ...cleanGiven(s.given) } : null;
+    case "cylpart": {
+      if (!(pos(s.r) && pos(s.h) && pos(s.v) && num(s.v) < 2 * Math.PI * num(s.r))) return null;
+      const t = s.typed as Partial<CylTyped> | undefined;
+      const typed = t && (t.by === "Chord" || t.by === "Angle" || t.by === "Slope") && pos(t.v) ? { typed: { by: t.by, v: num(t.v) } } : {};
+      return { kind: "cylpart", r: num(s.r), h: num(s.h), ...(pos(s.h2) ? { h2: num(s.h2) } : {}), by: "arc", v: num(s.v), ...typed, ...cleanGiven(s.given) };
+    }
     default: return null;
   }
+}
+
+function cleanGiven(raw: unknown): { given?: Given } {
+  const g = raw as Partial<Given> | undefined;
+  return g && (g.basis === "inside" || g.basis === "outside" || g.basis === "mean") && pos(g.v) && pos(g.t) ? { given: { v: num(g.v), basis: g.basis, t: num(g.t) } } : {};
 }
 
 interface InputLike { d1: number | null; a: number | null; b: number | null; height: number | null; radius: number | null; angle: number | null; width: number | null; rightTrap: boolean; hole: number | null; cutouts: number | null }

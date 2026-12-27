@@ -1,12 +1,5 @@
-import { prisma } from "@/server/db/client";
-import { billingRoute, getAccess } from "@/server/billing/service";
-import { PRICE_EGP } from "@/server/billing/rules";
+import { billingRoute, consumeUse, paymentRequired } from "@/server/billing/service";
 
-export async function GET() {
-  return billingRoute(async (userId) => ({
-    ...(await getAccess(userId)),
-    price: PRICE_EGP,
-    paymentInstructions: process.env.PAYMENT_INSTRUCTIONS ?? "",
-    requests: await prisma.paymentRequest.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 12, include: { coupon: { select: { code: true } } } }),
-  }));
+export async function POST() {
+  return billingRoute(async (userId) => (await consumeUse(userId)) ?? paymentRequired());
 }

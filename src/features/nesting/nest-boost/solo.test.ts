@@ -118,3 +118,38 @@ describe("a part as big as the sheet gets its own sheet with no margin", () => {
     expect(r2.sheets[1].items).toHaveLength(1);
   });
 });
+
+describe("parts as long as the sheet share it", () => {
+  const strips = async (qty: number, base: OptResult | null = null) => {
+    patchDoc();
+    return (await runOptimize([grp(1, 6000, 192, qty)], opts(base)))!;
+  };
+
+  it("puts seven 192 mm strips on one margin-free sheet, one spacing apart", async () => {
+    const res = await strips(7);
+    expect(res.un).toHaveLength(0);
+    expect(res.sheets).toHaveLength(1);
+    const sh = res.sheets[0]!;
+    expect(mgOf(sh, S)).toBe(0);
+    expect(sh.solo).toBeFalsy();
+    const ys = sh.items.map((i) => i.y).sort((a, b) => a - b);
+    expect(ys[0]).toBe(0);
+    ys.slice(1).forEach((y, i) => expect(y - ys[i]!).toBeCloseTo(197, 6));
+    expect(ys.at(-1)! + 192).toBeLessThanOrEqual(1500);
+  });
+
+  it("opens a second sheet for the eighth, alone on it as before", async () => {
+    const res = await strips(8);
+    expect(res.sheets.map((s) => s.items.length).sort()).toEqual([1, 7]);
+    expect(res.sheets.find((s) => s.items.length === 1)!.solo).toBe(true);
+  });
+
+  it("does not fill a margin-free sheet with normal parts when the nest is continued", async () => {
+    const first = await strips(3);
+    patchDoc();
+    const more = (await runOptimize([grp(1, 6000, 192, 3), grp(2, 300, 300, 1)], opts(first)))!;
+    expect(more.sheets).toHaveLength(2);
+    expect(more.sheets[0]!.items).toHaveLength(3);
+  });
+});
+

@@ -123,7 +123,7 @@ export function ManualPartDialog({ manual }: { manual: ManualPartState }) {
                     <Input type="number" min={0} step="any" inputMode="decimal" value={mf.cpV} onChange={(e) => setMf({ ...mf, cpV: e.target.value })} />
                   </Field>
                 </div>
-                <p className="text-xs text-muted-foreground">A rolled plate, added <b>flattened</b>: a rectangle (arc length) × height{mf.cpCut ? ", or a right trapezoid when it is cut off at an angle" : ""}. Type the mean (neutral-line) R if the thickness matters.</p>
+                <p className="text-xs text-muted-foreground">A rolled plate, added <b>flattened</b>: a rectangle (arc length) × height{mf.cpCut ? ", or a curved top edge when it is cut off at a slant (the two heights are read facing the chord)" : ""}. Type the mean (neutral-line) R if the thickness matters.</p>
               </>
             )}
             {mf.kind === "arc" && (

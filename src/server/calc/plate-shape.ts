@@ -1,9 +1,10 @@
 // Non-rectangular plates (circle, triangle, trapezoid, arc): the typed shape is kept in PartGeometry (source = SHAPE) with
 // its outline, so the Part List can read it back and 2D Nesting can draw it. Pure: no database. Lengths in mm.
+import { meanDiameter } from "@/lib/develop/miter";
 import { buildManualShape } from "@/features/nesting/nest-boost/engine";
 import { cleanNestShape, type NestShape } from "@/features/takeoff/nest-shape";
 
-const KIND = { circle: "CIRCLE", triangle: "TRIANGLE", trapezoid: "TRAPEZOID", arc: "ARC" } as const;
+const KIND = { circle: "CIRCLE", triangle: "TRIANGLE", trapezoid: "TRAPEZOID", arc: "ARC", cylpart: "CUSTOM", cylinder: "CUSTOM", miter: "CUSTOM" } as const;
 const round = (v: number, dp: number) => Math.round(v * 10 ** dp) / 10 ** dp;
 const rad = (deg: number) => (deg * Math.PI) / 180;
 
@@ -13,6 +14,9 @@ function grossAreaM2(s: NestShape): number {
     s.kind === "circle" ? (Math.PI * s.d ** 2) / 4
     : s.kind === "triangle" ? 0.5 * s.a * s.b * Math.sin(rad(s.angle))
     : s.kind === "trapezoid" ? ((s.a + s.b) / 2) * s.h
+    : s.kind === "cylinder" ? Math.PI * s.d * s.h
+    : s.kind === "miter" ? Math.PI * meanDiameter(s) * s.len
+    : s.kind === "cylpart" ? ((s.h + (s.h2 ?? s.h)) / 2) * s.v // the curve adds on one side of the middle what it takes on the other
     : (s.angle / 360) * Math.PI * ((s.r + s.w) ** 2 - s.r ** 2);
   return mm2 / 1e6;
 }

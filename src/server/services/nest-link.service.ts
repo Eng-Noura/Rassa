@@ -5,7 +5,7 @@
 //
 // Nothing here writes to the Part List: a change or removal made inside a nest stays in the nest.
 
-import { clearNest, dropLabelPrefix, dropStaleRows, overlayRows, takeRemovedIds, type LinkedSpec } from "@/server/calc/nest-link";
+import { clearNest, dropLabelPrefix, dropStaleRows, isPlaced, overlayRows, takeRemovedIds, type LinkedSpec } from "@/server/calc/nest-link";
 import type { NestKind } from "@/server/calc/nest-sync";
 import { mutateWorkspace } from "./nesting-workspace.service";
 import { findLegacyParts } from "./part-store";
@@ -56,6 +56,28 @@ export async function resetNests(projectId: string, userId: string): Promise<voi
   } catch (e) {
     console.error("[nest-link] clearing the nests failed", e);
   }
+}
+
+/**
+ * After a part's outline file changed: the nests are cleared only if the part is actually in one of them. A part that is
+ * on no sheet (usually one just added) leaves the placements alone; `onlyCurrent` re-reads its row. When in doubt, clear.
+ */
+export async function resetNestsIfPlaced(projectId: string, partId: string, userId: string): Promise<void> {
+  let used = false;
+  try {
+    for (const kind of KINDS) {
+      await mutateWorkspace(projectId, kind, userId, (data) => {
+        const rows = (data as Record<string, unknown> | null)?.[kind === "2D" ? "groups" : "pieces"];
+        const ids = Array.isArray(rows) ? (rows as { id?: unknown; partId?: unknown }[]).filter((r) => r?.partId === partId) : [];
+        if (ids.length && (kind === "1D" || isPlaced(data, ids.flatMap((r) => (typeof r.id === "number" ? [r.id] : []))))) used = true;
+        return null; // only looking
+      });
+    }
+  } catch (e) {
+    console.error("[nest-link] reading the nests failed", e);
+    used = true;
+  }
+  if (used) await resetNests(projectId, userId);
 }
 
 /** Splits the explicit removals off a nest snapshot that is about to be saved. */

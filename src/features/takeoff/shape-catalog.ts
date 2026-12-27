@@ -23,6 +23,7 @@ export const LIBRARY: LibraryShape[] = [
   { shape: "Arc", label: "Arc", category: "basic", keywords: "ring sector curved strip" },
   { shape: "Cylinder", label: "Cylinder", category: "cylinders", keywords: "shell tube rolled" },
   { shape: "Cylinder part", label: "Cylinder part", category: "cylinders", keywords: "curved half segment rolled" },
+  { shape: "Mitred cylinder", label: "Cylinder / pipe, cut ends", category: "cylinders", keywords: "mitre miter mitred pipe slope cut end" },
   { shape: "Cone", label: "Cone", category: "cones", keywords: "frustum truncated reducer conical end" },
   { shape: "Elbow", label: "Elbow", category: "elbows", keywords: "segmented bend gore lobster back duct pipe" },
 ];

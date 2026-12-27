@@ -7,7 +7,9 @@
 // works on that. All sizes in the sheet are mm (angles in degrees); the app stores metres, so they are converted here.
 
 import { computeTakeoffPart } from "@/server/calc/takeoff";
-import { nestShapeFromInput } from "./nest-shape";
+import { nestShapeFromInput, type Given, type NestShape } from "./nest-shape";
+import { developMiter, meanDiameter } from "@/lib/develop/miter";
+import { buildManualShape } from "@/features/nesting/nest-boost/engine";
 
 export type ExcelCell = string | number | null;
 export interface ExcelSheetData {
@@ -104,13 +106,29 @@ function mapHeader(rows: ExcelCell[][]): { headerRow: number; col: Partial<Recor
 const SIDE: Record<string, ExcelPartBody["side"]> = { external: "EXTERNAL", internal: "INTERNAL", both: "BOTH" };
 
 // ------------------------------------------------------------------------------------------------ 2D shapes
-export const SHAPES = ["Rectangle", "Triangle", "Trapezoid", "Circle", "Cone", "Cylinder", "Cylinder part", "Arc"] as const;
+export const SHAPES = ["Rectangle", "Triangle", "Trapezoid", "Circle", "Cone", "Cylinder", "Cylinder part", "Mitred cylinder", "Arc"] as const;
 export type ShapeName = (typeof SHAPES)[number];
 
 interface ShapeInput {
   length: number | null; width: number | null; d1: number | null; d2: number | null; a: number | null; b: number | null;
   height: number | null; height2: number | null; radius: number | null; angle: number | null;
   definedBy: string; value: number | null; rightTrap: boolean; hole: number | null; cutouts: number | null; areaOverride: number | null;
+  basis?: string; cutA?: number | null; cutB?: number | null; turn?: number | null; seam?: number | null;
+}
+
+/**
+ * A cylinder's sizes moved to the mean surface, where it is unrolled. A chord or arc length is read on the same surface as
+ * the radius, so it scales with it. Without a basis (Excel rows) the numbers are taken as typed.
+ */
+export function onMeanSurface(shape: ShapeName | "Custom", t: number, s: Pick<ShapeInput, "basis" | "d1" | "radius" | "definedBy" | "value">) {
+  const same = { d1: s.d1, radius: s.radius, value: s.value };
+  if (!(s.basis === "inside" || s.basis === "outside") || !(t > 0)) return same;
+  const side = s.basis === "inside" ? 1 : -1;
+  if (shape === "Cylinder") return { ...same, d1: s.d1 === null ? null : s.d1 + side * t };
+  if (shape !== "Cylinder part" || s.radius === null || !(s.radius > 0)) return same;
+  const radius = s.radius + (side * t) / 2;
+  const length = ["chord", "arc"].includes(s.definedBy.toLowerCase());
+  return { ...same, radius, value: length && s.value !== null ? (s.value * radius) / s.radius : s.value };
 }
 
 /** Length of the flat pattern of a piece of a cylinder, from the way the person described it (mm); null when it cannot be worked out. */
@@ -129,8 +147,14 @@ export function cylPartArcMm(s: Pick<ShapeInput, "radius" | "height" | "height2"
 type ShapeResult = { body: Omit<ExcelPartBody, "side" | "paintSides" | "material">; problem?: undefined } | { problem: string; body?: undefined };
 
 /** The part a 2D row stands for. Sizes in mm; the formulas it writes are in metres, with the numbers filled in so they can be read and edited. */
-export function shapeToPart(shape: ShapeName, thkMm: number | null, s: ShapeInput): ShapeResult {
+export function shapeToPart(shape: ShapeName, thkMm: number | null, input: ShapeInput): ShapeResult {
   if (!(thkMm !== null && thkMm > 0)) return { problem: "Thk missing" };
+  const s = { ...input, ...onMeanSurface(shape, thkMm, input) };
+  const size = shape === "Cylinder" ? input.d1 : input.radius;
+  // "mean" adds nothing to the numbers, so only inside / outside are kept (and an older part saves unchanged)
+  const basis = input.basis === "inside" || input.basis === "outside" ? input.basis : null;
+  const given: { given?: Given } = basis && size !== null && size > 0 ? { given: { v: size, basis, t: thkMm } } : {};
+  if ((shape === "Cylinder" && s.d1 !== null && input.d1! > 0 && !(s.d1 > 0)) || (shape === "Cylinder part" && s.radius !== null && input.radius! > 0 && !(s.radius > 0))) return { problem: "The thickness is too large for this diameter" };
   const m = (mm: number) => mm / 1000;
   const need = (...vals: (number | null)[]) => vals.every((x) => x !== null && x > 0);
   const holeM = s.hole && s.hole > 0 ? m(s.hole) : 0;
@@ -144,6 +168,7 @@ export function shapeToPart(shape: ShapeName, thkMm: number | null, s: ShapeInpu
   let area = ""; // formula in metres
   let length = 0, width = 0; // bounding size in metres (what the part list shows; nesting uses the DXF / the formula area)
   let plain: ShapeResult | null = null;
+  let typedOutline: NestShape | null = null;
 
   switch (shape) {
     case "Rectangle": {
@@ -177,6 +202,7 @@ export function shapeToPart(shape: ShapeName, thkMm: number | null, s: ShapeInpu
       if (!need(s.d1, s.height)) return { problem: "Cylinder needs Ø and Height" };
       area = withCuts(`PI()*${fmt(m(s.d1!))}*${fmt(m(s.height!))}`);
       length = Math.PI * m(s.d1!); width = m(s.height!);
+      if (!cut && !holeM) typedOutline = { kind: "cylinder", d: s.d1!, h: s.height!, ...given };
       break;
     }
     case "Cone": {
@@ -208,6 +234,23 @@ export function shapeToPart(shape: ShapeName, thkMm: number | null, s: ShapeInpu
       const h2 = s.height2 !== null && s.height2 > 0 ? s.height2 : null;
       area = withCuts(h2 === null ? `${fmt(m(arc))}*${fmt(m(s.height!))}` : `(${fmt(m(s.height!))}+${fmt(m(h2))})/2*${fmt(m(arc))}`);
       length = m(arc); width = m(Math.max(s.height!, h2 ?? 0));
+      const by = (["Chord", "Angle", "Slope"] as const).find((x) => x.toLowerCase() === s.definedBy.toLowerCase());
+      const outline: NestShape = { kind: "cylpart", r: s.radius!, h: s.height!, ...(h2 === null ? {} : { h2 }), by: "arc", v: arc, ...(by ? { typed: { by, v: input.value! } } : {}), ...given };
+      const built = buildManualShape(outline);
+      if ("error" in built) return { problem: built.error };
+      width = m(built.h); // past 180° a cut edge rises above both ends
+      if (!cut && !holeM) typedOutline = outline;
+      break;
+    }
+    case "Mitred cylinder": {
+      if (!need(s.d1, s.height)) return { problem: "Cut cylinder needs a diameter and a length" };
+      if (cut || holeM) return { problem: "Holes and cut-outs are not supported on a cut cylinder yet" };
+      const outline: NestShape = { kind: "miter", d: s.d1!, basis: (s.basis ?? "") as "mean", t: thkMm, len: s.height!, a1: s.cutA ?? 0, a2: s.cutB ?? 0, turn: s.turn ?? 0, seam: s.seam ?? 0 };
+      const made = developMiter(outline);
+      if ("error" in made) return { problem: made.error };
+      area = `PI()*${fmt(m(meanDiameter(outline)))}*${fmt(m(outline.len))}`;
+      length = m(made.width); width = m(made.height);
+      typedOutline = outline;
       break;
     }
     case "Arc": {
@@ -226,7 +269,8 @@ export function shapeToPart(shape: ShapeName, thkMm: number | null, s: ShapeInpu
     return { body: { partType: "PLATE", thicknessMm: thkMm, geometry: { width: w, length: l }, areaFormula: fmt(s.areaOverride) } };
   }
   if (plain) return plain;
-  return { body: { partType: "PLATE", thicknessMm: thkMm, geometry: { width: Math.max(width, 0.001), length: Math.max(length, 0.001), ...(nestShapeFromInput(shape, s) ? { nestShape: nestShapeFromInput(shape, s) } : {}) }, areaFormula: area } };
+  const outline = typedOutline ?? nestShapeFromInput(shape, s);
+  return { body: { partType: "PLATE", thicknessMm: thkMm, geometry: { width: Math.max(width, 0.001), length: Math.max(length, 0.001), ...(outline ? { nestShape: outline } : {}) }, areaFormula: area } };
 }
 
 // ------------------------------------------------------------------------------------------------ reading a workbook

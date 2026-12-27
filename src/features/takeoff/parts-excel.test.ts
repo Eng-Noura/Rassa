@@ -1,3 +1,4 @@
+import { plateShapeGeometry } from "@/server/calc/plate-shape";
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -170,3 +171,16 @@ describe("parseExcelParts", () => {
     expect(parseExcelParts([{ name: "Sheet1", rows: [] }]).warnings[0]).toMatch(/No "2D Parts"/);
   });
 });
+
+describe("cut cylinder part", () => {
+  const input = { length: null, width: null, d1: null, d2: null, a: null, b: null, height: 200, height2: 500, radius: 1000, angle: null, definedBy: "Angle", value: 90, rightTrap: false, hole: null, cutouts: null, areaOverride: null };
+  it("keeps its curved outline, so that nesting does not cut the bounding rectangle", () => {
+    const r = shapeToPart("Cylinder part", 6, input);
+    expect(r.body?.geometry.nestShape).toEqual({ kind: "cylpart", r: 1000, h: 200, h2: 500, by: "arc", v: expect.closeTo((Math.PI * 1000) / 2, 9), typed: { by: "Angle", v: 90 } });
+    expect(plateShapeGeometry(r.body?.geometry.nestShape)).toMatchObject({ kind: "CUSTOM", extentYMm: 500 });
+  });
+  it("is refused when the cut crosses the bottom edge", () => {
+    expect(shapeToPart("Cylinder part", 6, { ...input, height: 50, height2: 900, value: 270 }).problem).toMatch(/below the bottom/);
+  });
+});
+

@@ -14,7 +14,8 @@ vi.mock("./nesting-workspace.service", () => ({
   },
 }));
 
-import { pushSpecsToNestSafe, resetNests } from "./nest-link.service";
+import { pushSpecsToNestSafe, resetNests, resetNestsIfPlaced } from "./nest-link.service";
+import { dropStaleRows } from "@/server/calc/nest-link";
 
 describe("Part List -> nest link by partId", () => {
   beforeEach(() => {
@@ -33,5 +34,33 @@ describe("Part List -> nest link by partId", () => {
   it("clears the Part List rows after an edit or delete", async () => {
     await resetNests("pr", "u");
     expect(nests["2D"].groups.map((g: { id: number }) => g.id)).toEqual([2]);
+  });
+
+  const nested = () => ({
+    groups: [{ id: 1, partId: "p1", partRev: "a", name: "placed", qty: 1 }, { id: 3, partId: "p3", partRev: "old", name: "just added", qty: 1 }],
+    result: { sheets: [{ items: [{ gid: 1, x: 0, y: 0, rot: 0 }] }], un: [3], skip: [] },
+    resS: { W: 6000 },
+  });
+
+  it("keeps the nest when the part that got a DXF is on no sheet", async () => {
+    nests["2D"] = nested();
+    await resetNestsIfPlaced("pr", "p3", "u");
+    expect(nests["2D"]).toEqual(nested());
+    await resetNestsIfPlaced("pr", "brand-new", "u");
+    expect(nests["2D"]).toEqual(nested());
+  });
+
+  it("still clears it when the part is on a sheet", async () => {
+    nests["2D"] = nested();
+    await resetNestsIfPlaced("pr", "p1", "u");
+    expect(nests["2D"].result).toBeNull();
+  });
+
+  it("drops a stale unplaced row without losing the placements", () => {
+    const out = dropStaleRows(nested(), "2D", new Map([["p1", "a"], ["p3", "new"]])) as ReturnType<typeof nested>;
+    expect(out.groups.map((g) => g.id)).toEqual([1]);
+    expect(out.result.sheets[0]!.items).toHaveLength(1);
+    expect(out.result.un).toEqual([]);
+    expect((dropStaleRows(nested(), "2D", new Map([["p1", "changed"], ["p3", "old"]])) as { result: unknown }).result).toBeNull();
   });
 });
