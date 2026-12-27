@@ -3,7 +3,7 @@
 // size in mm, see it drawn), plus every field the old "Add Item" form had (Item No., Side, Paint, Pos. no., Remark, the area
 // formula, cut-outs and the equation preview). The Item No. is automatic (next free number; an edited part keeps its own). The same window also edits a part. 1D (section / pipe) and Accessories use the same window with their own fields.
 import * as React from "react";
-import { Circle as CircleIcon, Loader2, Lock, Maximize2, Minimize2, Pencil, Plus, Sigma, Square, Triangle as TriangleIcon } from "lucide-react";
+import { Circle as CircleIcon, Box, Loader2, Lock, Maximize2, Minimize2, Pencil, Plus, Save, Sigma, Square, Triangle as TriangleIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -24,11 +24,18 @@ import type { Sketch } from "@/lib/sketch/model";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
 import type { LibraryKey } from "./shape-catalog";
-import { ElbowPanel, emptyElbow, type ElbowForm } from "./elbow-panel";
-import { DevelopmentPreview } from "./development-preview";
+import { elbowProblem } from "@/lib/develop/elbow";
+import { addElbowParts, elbowPieces } from "./elbow-parts";
+import { DevelopmentPanel, type Pattern } from "./development-panel";
+import { GRADES, MATERIALS, splitMaterial } from "./material-grade";
+import { bend, loft, ring, tube, type Face } from "./shape-3d";
+import type { OneD, Stored } from "./shape-menu";
+import { usePersistentState } from "./use-persistent-state";
 import type { PartSide, PartType, TakeoffPartRow } from "./types";
 
 type Tab = "2D" | "1D" | "ACC";
+const emptyElbow = { name: "Elbow", od: "", thk: "", radius: "", angle: "90", gores: "4", qty: "1", material: "", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "" };
+type ElbowForm = typeof emptyElbow;
 type ShapeInput = Parameters<typeof shapeToPart>[2];
 
 const iconCls = "h-4 w-4";
@@ -154,6 +161,22 @@ function toManual(f: F): ManualShape {
   }
 }
 
+/** The solid for the 3D view (mm). Only a picture: no size is ever taken from it. */
+function meshOf(f: F, flat: [number, number][] | null): Face[] {
+  const n = (v: string) => (Number(v) > 0 ? Number(v) : 0);
+  if (f.shape === "Cylinder") return n(f.d1) && n(f.height) ? loft(ring(n(f.d1) / 2, 0), ring(n(f.d1) / 2, n(f.height))) : [];
+  if (f.shape === "Cone") return n(f.d1) && n(f.height) && n(f.d2) < n(f.d1) ? loft(ring(n(f.d1) / 2, 0), ring(n(f.d2) / 2, n(f.height))) : [];
+  if (f.shape === "Cylinder part") {
+    const r = n(f.radius), h = n(f.height), h2 = f.cpCut ? n(f.height2) : h;
+    if (!flat || !r || !h || !h2) return [];
+    const length = Math.max(...flat.map((p) => p[0])) - Math.min(...flat.map((p) => p[0]));
+    const bottom = ring(r, 0, 32, length / r);
+    return loft(bottom, bottom.map(([x, , z], i) => [x, h + ((h2 - h) * i) / 32, z]));
+  }
+  // a flat plate: its outline, lying flat
+  return flat ? [flat.map(([x, y]) => [x, 0, -y])] : [];
+}
+
 function build(f: F, tab: Tab): Built {
   const qty = Number(f.qty);
   if (!(qty >= 1)) return { problem: "Quantity must be 1 or more." };
@@ -217,7 +240,15 @@ export function AddPartDialog({
   editing?: TakeoffPartRow | null;
   onSaved: () => void;
 }) {
-  const tab: Tab = editing ? tabOfType(editing.partType) : tabProp;
+  const baseTab: Tab = editing ? tabOfType(editing.partType) : tabProp;
+  const [oneD, setOneD] = React.useState<OneD | null>(null);
+  const tab: Tab = !editing && baseTab === "2D" && oneD && oneD !== "flatbar" ? "1D" : baseTab;
+  const [favorites, setFavorites] = usePersistentState<LibraryKey[]>("add-part-favorites", []);
+  const [recent, setRecent] = usePersistentState<LibraryKey[]>("add-part-recent", []);
+  const [templates, setTemplates] = usePersistentState<Stored[]>("add-part-templates", []);
+  const [templateName, setTemplateName] = React.useState<string | null>(null);
+  // undo / redo of the sizes: one step each time typing pauses
+  const [past, setPast] = React.useState<{ list: F[]; i: number }>({ list: [], i: -1 });
   const [f, setF] = React.useState<F>(() => emptyForm(nextItemNo));
   const [busy, setBusy] = React.useState(false);
   const [showEq, setShowEq] = React.useState(false);
@@ -227,7 +258,7 @@ export function AddPartDialog({
   // the elbow has its own sizes; they are kept while other shapes are looked at
   const [elbowOn, setElbowOn] = React.useState(false);
   const [elbow, setElbow] = React.useState<ElbowForm>(emptyElbow);
-  const showElbow = tab === "2D" && !editing && elbowOn;
+  const showElbow = tab === "2D" && !editing && elbowOn && !oneD;
   // the drawing tab stays mounted once opened, so switching tabs keeps the sketch; closing the window drops it
   const [mode, setMode] = React.useState<"size" | "draw">("size");
   const [drawn, setDrawn] = React.useState(false);
@@ -235,7 +266,7 @@ export function AddPartDialog({
   const onSketch = React.useCallback((sketch: Sketch, solved: Solved | null) => setSketched({ sketch, solved }), []);
   const [saved, setSaved] = React.useState<{ id: string; sketch: Sketch } | null>(null);
   const initial = editing && saved?.id === editing.id ? saved.sketch : undefined;
-  const canDraw = tab === "2D" && (!editing || !!initial);
+  const canDraw = baseTab === "2D" && (!editing || !!initial);
   const drawing = canDraw && mode === "draw";
   const [fullScreen, setFullScreen] = React.useState(false);
   const full = drawing && fullScreen;
@@ -260,7 +291,10 @@ export function AddPartDialog({
     setSaved(null);
     setElbowOn(false);
     setElbow(emptyElbow);
-    if (!editing || tab !== "2D") return;
+    setOneD(null);
+    setTemplateName(null);
+    setPast({ list: [], i: -1 });
+    if (!editing || baseTab !== "2D") return;
     // a part that was drawn opens on its drawing
     let alive = true;
     fetch(`/api/takeoff/parts/${editing.id}/sketch`)
@@ -268,7 +302,17 @@ export function AddPartDialog({
       .then((sketch) => { if (alive && sketch) { setSaved({ id: editing.id, sketch }); setMode("draw"); setDrawn(true); } })
       .catch(() => { if (alive) toast.error("The saved drawing could not be loaded."); });
     return () => { alive = false; };
-  }, [open, nextItemNo, tabProp, editing, tab]);
+  }, [open, nextItemNo, tabProp, editing, baseTab]);
+
+  React.useEffect(() => {
+    const t = setTimeout(() => setPast((h) => {
+      if (h.list[h.i] === f) return h;
+      const list = [...h.list.slice(0, h.i + 1), f].slice(-50);
+      return { list, i: list.length - 1 };
+    }), 400);
+    return () => clearTimeout(t);
+  }, [f]);
+  const step = (by: number) => { const i = past.i + by; const to = past.list[i]; if (to) { setPast({ ...past, i }); setF(to); } };
 
   // a typed profile that is in the section library fills in its weight (and paint area)
   function setProfile(value: string) {
@@ -338,6 +382,7 @@ export function AddPartDialog({
     }
     setBusy(false);
     if (dxfFailed) toast.warning("The part was saved, but its outline (DXF) could not be attached — it cannot be sent to Nesting until a DXF is added.");
+    if (!editing && tab === "2D" && f.shape !== "Custom") remember(f.shape);
     toast.success(editing ? `Part updated — ${description}` : `Part added — ${description}`);
     onSaved();
     if (keepOpen) {
@@ -346,6 +391,111 @@ export function AddPartDialog({
       setFormulaUnlocked(false);
     } else onOpenChange(false);
   }
+
+  const remember = (k: LibraryKey) => setRecent((r) => [k, ...r.filter((x) => x !== k)].slice(0, 8));
+  const current: LibraryKey | null = showElbow ? "Elbow" : f.shape === "Custom" ? null : f.shape;
+
+  // ----- the elbow: several plates, one per segment -----
+  const spec = { od: Number(elbow.od), thk: Number(elbow.thk), radius: Number(elbow.radius), angle: Number(elbow.angle), gores: Number(elbow.gores) };
+  const pieces = showElbow ? elbowPieces(spec) : [];
+  const elbowQty = Number(elbow.qty);
+  const elbowError = !showElbow ? "" : elbowProblem(spec) || (!elbow.name.trim() ? "Enter the name." : !(Number.isInteger(elbowQty) && elbowQty > 0) ? "Enter the quantity." : "");
+  const elbowTotals = pieces.reduce((t, g) => {
+    const c = computeTakeoffPart({ partType: "PLATE", geometry: g.geometry, qty: elbowQty > 0 ? elbowQty : 1, thicknessMm: spec.thk, paintSides: Number(elbow.paintSides), areaFormula: null, buyWeightKg: null });
+    return { area: t.area + c.totalArea, paint: t.paint + c.paintAreaSqm, weight: t.weight + c.weightKg };
+  }, { area: 0, paint: 0, weight: 0 });
+  const totals = showElbow ? (pieces.length ? elbowTotals : null) : computed ? { area: computed.totalArea, paint: computed.paintAreaSqm, weight: computed.weightKg } : null;
+  const setE = (k: keyof ElbowForm, v: string) => setElbow((p) => ({ ...p, [k]: v }));
+
+  async function addElbow() {
+    if (elbowError) { toast.error(elbowError); return; }
+    setBusy(true);
+    let itemNo = nextItemNo;
+    const { added, noDxf } = await addElbowParts(pieces, {
+      drawingId, nextItemNo: () => itemNo++, name: elbow.name, thk: spec.thk, qty: elbowQty, material: elbow.material,
+      extra: { side: elbow.side, paintSides: Number(elbow.paintSides), posNo: elbow.posNo.trim() || null, remark: elbow.remark.trim() || null },
+    });
+    setBusy(false);
+    if (noDxf.length) toast.warning(`Added without a DXF: ${noDxf.join(", ")}`);
+    if (added === pieces.length) { remember("Elbow"); toast.success(`${added} elbow segments added`); }
+    else toast.error(`Only ${added} of ${pieces.length} segments were added. Check the Part List before trying again.`);
+    // parts that were saved must show, and a second press must not add them twice
+    if (added) { onSaved(); onOpenChange(false); }
+  }
+
+  const patterns: Pattern[] = showElbow
+    ? pieces.map((g) => ({ name: g.name, note: `${g.name}, ${g.kind} segment, seam at ${g.seam}`, outer: g.outline, holes: [] }))
+    : geo && !("error" in geo) ? [{ name: "flat", note: `Net flat area ${(geo.area / 1e6).toFixed(3)} m² per piece`, outer: geo.outer, holes: geo.holes }] : [];
+  const emptyNote = showElbow ? (elbow.od || elbow.thk || elbow.radius ? elbowError : "Type the sizes to see each segment.")
+    : touched ? ("problem" in built ? built.problem : geo && "error" in geo ? geo.error : "") : "Type the sizes to see the flat pattern.";
+  let mesh: Face[] = [];
+  if (showElbow) { if (pieces.length) mesh = tube(bend(spec.radius, spec.angle, (spec.gores - 1) * 2).filter((_, i, a) => i === 0 || i === a.length - 1 || i % 2 === 1), spec.od / 2); }
+  else if (tab === "2D") mesh = meshOf(f, patterns[0]?.outer ?? null);
+
+  function pickShape(k: LibraryKey) {
+    setOneD(null);
+    setElbowOn(k === "Elbow");
+    if (k !== "Elbow") { set("shape", k); set("asBar", false); setFormulaOverride(null); setFormulaUnlocked(false); }
+  }
+  function openOneD(kind: OneD) {
+    setOneD(kind);
+    setElbowOn(false);
+    if (kind === "flatbar") setF((p) => ({ ...p, shape: "Rectangle", asBar: true, hasHole: false }));
+    else setF((p) => ({ ...p, asBar: false, kind1d: kind === "pipe" ? "PIPE" : "HOT_ROLLED" }));
+  }
+  function saveTemplate() {
+    const name = templateName?.trim();
+    if (!name || !current) return;
+    const values: Record<string, unknown> = current === "Elbow" ? { ...elbow } : { ...f };
+    delete values.itemNo;
+    setTemplates((t) => [{ name, shape: current, values }, ...t.filter((x) => x.name !== name)]);
+    setTemplateName(null);
+    toast.success(`Template saved: ${name}`);
+  }
+  function applyTemplate(t: Stored) {
+    pickShape(t.shape);
+    if (t.shape === "Elbow") setElbow({ ...emptyElbow, ...(t.values as Partial<ElbowForm>) });
+    else setF((p) => ({ ...p, ...(t.values as Partial<F>), shape: t.shape as F["shape"] }));
+  }
+
+  const select = "h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground";
+  const mat = showElbow ? elbow.material : f.material;
+  const setMat = (v: string) => (showElbow ? setE("material", v) : set("material", v));
+  const { material, grade } = splitMaterial(mat);
+  const qtyValue = showElbow ? elbow.qty : f.qty;
+  const setQty = (v: string) => (showElbow ? setE("qty", v) : set("qty", v));
+  const locked = !showElbow && !!editing?.groupId;
+  const mainFields = (
+    <>
+      <div className="grid grid-cols-3 gap-2">
+        <Field label="Material">
+          <Input list="add-part-materials" value={material} placeholder="e.g. S235" onChange={(e) => setMat(e.target.value + grade)} />
+          <datalist id="add-part-materials">{MATERIALS.map((m) => <option key={m} value={m} />)}</datalist>
+        </Field>
+        <Field label="Grade">
+          <select className={select} value={grade} disabled={!MATERIALS.includes(material)} onChange={(e) => setMat(material + e.target.value)}>
+            <option value="">None</option>
+            {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
+          </select>
+        </Field>
+        {tab === "2D" ? <Field label="Thickness (mm)"><NumInput value={showElbow ? elbow.thk : f.thk} onChange={(v) => (showElbow ? setE("thk", v) : set("thk", v))} /></Field> : <div />}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label={showElbow ? "Elbows (quantity)" : "Quantity"}>
+          <div className="flex items-center gap-1">
+            <Button type="button" variant="outline" aria-label="Less" disabled={locked} onClick={() => setQty(String(Math.max(1, (Number(qtyValue) || 1) - 1)))}>−</Button>
+            <Input type="number" min={1} step={1} className="text-center" value={qtyValue} disabled={locked} onChange={(e) => setQty(e.target.value)} />
+            <Button type="button" variant="outline" aria-label="More" disabled={locked} onClick={() => setQty(String((Number(qtyValue) || 0) + 1))}>+</Button>
+          </div>
+          {locked && <span className="text-[11px]">From the assembly: {editing?.qtyPerAssembly} per assembly</span>}
+        </Field>
+        <Field label="Unit"><Input value={tab === "ACC" ? f.unit : "Piece"} disabled readOnly /></Field>
+      </div>
+    </>
+  );
+  const elbowField = (label: string, k: keyof ElbowForm, type = "number") => (
+    <Field label={label}><Input type={type} value={elbow[k]} onChange={(e) => setE(k, e.target.value)} /></Field>
+  );
 
   const title = editing ? "Edit part" : tab === "2D" ? "Add part" : tab === "1D" ? "Add section / pipe" : "Add accessory";
   const desc = editing ? "Change the size or any other field — the area, weight and paint area are worked out again." : tab === "2D" ? "Choose a shape from the library, or draw your own. All sizes are in mm."
@@ -381,7 +531,7 @@ export function AddPartDialog({
         // the drawing tab needs room: a wide window, or the whole screen
         className={cn(
           "w-[calc(100vw-1rem)] overflow-y-auto p-4 sm:p-6",
-          full ? "h-[100dvh] max-h-none w-screen max-w-none content-start gap-3 rounded-none sm:p-4" : drawing || tab === "2D" ? "max-h-[95vh] max-w-[84rem]" : "max-h-[92vh] max-w-2xl",
+          full ? "h-[100dvh] max-h-none w-screen max-w-none content-start gap-3 rounded-none sm:p-4" : drawing || baseTab === "2D" ? "max-h-[95vh] max-w-[90rem]" : "max-h-[92vh] max-w-2xl",
         )}
         // Esc cancels the current drawing tool, and a stray click outside must not throw a drawing away
         onEscapeKeyDown={(e) => { if (drawing) e.preventDefault(); }}
@@ -396,13 +546,16 @@ export function AddPartDialog({
             {full ? "Exit full screen" : "Full screen"}
           </button>
         )}
-        <DialogHeader className={drawing ? "pr-40" : undefined}>
-          <DialogTitle>{drawing ? "Add part by drawing" : title}</DialogTitle>
-          <DialogDescription>{drawing ? "Draw the outline and the holes, then constrain and dimension them (mm)." : desc}</DialogDescription>
+        <DialogHeader className={cn("flex-row items-center gap-3 space-y-0", drawing && "pr-40")}>
+          <span className="rounded-lg bg-primary/10 p-2 text-primary"><Box className="h-7 w-7" /></span>
+          <div>
+            <DialogTitle className="text-xl">{editing ? "Edit part" : baseTab === "2D" ? "Add Part" : title}</DialogTitle>
+            <DialogDescription>{drawing ? "Draw the outline and the holes, then constrain and dimension them (mm)." : baseTab === "2D" && !editing ? "Choose how you want to create your part" : desc}</DialogDescription>
+          </div>
         </DialogHeader>
 
-        {canDraw && (
-          <div className={cn("grid grid-cols-2 gap-2", drawing && "max-w-md")} role="tablist">
+        {canDraw && drawing && (
+          <div className="grid max-w-md grid-cols-2 gap-2" role="tablist">
             <Button type="button" role="tab" aria-selected={!drawing} variant={drawing ? "outline" : "default"} onClick={() => setMode("size")}>Shape Library</Button>
             <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
           </div>
@@ -426,16 +579,55 @@ export function AddPartDialog({
           </div>
         )}
 
-        <div className={cn("grid grid-cols-1 gap-4", tab === "2D" && "lg:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-cols-[19rem_minmax(0,1fr)_23rem]")}>
-          {tab === "2D" && (
-            <ShapeLibrary
-              selected={showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing ? "Elbow" : undefined}
-              onPick={(k) => { setElbowOn(k === "Elbow"); if (k !== "Elbow") { set("shape", k); setFormulaOverride(null); setFormulaUnlocked(false); } }}
-              onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
-            />
+        <div className={cn("grid grid-cols-1 gap-4", baseTab === "2D" && "lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]")}>
+          {baseTab === "2D" && (
+            <div className="flex min-h-0 flex-col gap-3 lg:h-[min(46rem,calc(95vh-11rem))]">
+              {canDraw && (
+                <div className="grid grid-cols-2 gap-2" role="tablist">
+                  <Button type="button" role="tab" aria-selected><Box className={iconCls} /> Shape Library</Button>
+                  <Button type="button" role="tab" aria-selected={false} variant="outline" onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
+                </div>
+              )}
+              <ShapeLibrary
+                selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing ? "Elbow" : undefined}
+                onPick={pickShape} onOpen1d={editing ? undefined : openOneD}
+                onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
+                favorites={favorites} recent={recent} templates={editing ? [] : templates}
+                onStar={(k) => setFavorites((l) => (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]))}
+                onTemplate={applyTemplate} onRemoveTemplate={(name) => setTemplates((l) => l.filter((t) => t.name !== name))}
+              />
+            </div>
           )}
-          {showElbow && <ElbowPanel form={elbow} onChange={setElbow} drawingId={drawingId} nextItemNo={nextItemNo} onCancel={() => onOpenChange(false)} onAdded={() => { onSaved(); onOpenChange(false); }} />}
-          {!showElbow && <div className="min-w-0 space-y-3">
+          <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1")}>
+            {tab === "2D" && (
+              <DevelopmentPanel
+                patterns={patterns} empty={emptyNote} mesh={mesh}
+                onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
+                onClear={() => { if (showElbow) setElbow(emptyElbow); else setF((p) => ({ ...emptyForm(Number(p.itemNo), p.shape, p.kind1d), material: p.material })); }}
+                onUndo={!showElbow && past.i > 0 ? () => step(-1) : undefined}
+                onRedo={!showElbow && past.i < past.list.length - 1 ? () => step(1) : undefined}
+              />
+            )}
+            <div className={cn("grid gap-3", baseTab === "2D" && "xl:grid-cols-[minmax(0,1fr)_11rem]")}>
+            <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "rounded-lg border border-border p-3")}>
+            {baseTab === "2D" && <h3 className="text-sm font-semibold">Part Parameters</h3>}
+            {mainFields}
+            {showElbow && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  {elbowField("Outside Ø (mm)", "od")}{elbowField("Centre-line radius (mm)", "radius")}
+                  {elbowField("Bend angle (°)", "angle")}{elbowField("Segments", "gores")}
+                </div>
+                {elbowField("Name", "name", "text")}
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Side"><select className={select} value={elbow.side} onChange={(e) => setE("side", e.target.value)}><option value="EXTERNAL">External</option><option value="INTERNAL">Internal</option><option value="BOTH">Both</option></select></Field>
+                  <Field label="Paint"><select className={select} value={elbow.paintSides} onChange={(e) => setE("paintSides", e.target.value)}><option value="1">1 side</option><option value="2">2 sides</option></select></Field>
+                  {elbowField("Pos. no. (optional)", "posNo", "text")}{elbowField("Remark (optional)", "remark", "text")}
+                </div>
+                <p className="text-xs text-muted-foreground">Patterns are on the mean diameter, with no weld or bend allowance. Each segment is added as its own plate.</p>
+              </>
+            )}
+            {!showElbow && <>
             {/* ---------------- 2D sizes ---------------- */}
             {tab === "2D" && f.shape === "Custom" && (
               <div className="grid grid-cols-2 gap-2">
@@ -587,14 +779,6 @@ export function AddPartDialog({
             )}
 
             {/* ---------------- common ---------------- */}
-            <div className="grid grid-cols-3 gap-2">
-              {tab === "2D" && <Field label="Thickness (mm)"><NumInput value={f.thk} onChange={(v) => set("thk", v)} /></Field>}
-              <Field label="Material"><Input type="text" placeholder="e.g. S235" value={f.material} onChange={(e) => set("material", e.target.value)} /></Field>
-              <Field label="Quantity">
-                <Input type="number" min={1} step={1} value={f.qty} disabled={!!editing?.groupId} onChange={(e) => set("qty", e.target.value)} />
-                {editing?.groupId && <span className="text-[11px]">From the assembly: {editing.qtyPerAssembly} per assembly</span>}
-              </Field>
-            </div>
             <div className="grid grid-cols-2 gap-2">
               <Field label="Side">
                 <Select value={f.side} onValueChange={(v) => set("side", v as PartSide)}>
@@ -646,38 +830,58 @@ export function AddPartDialog({
               </div>
             )}
 
-            {tab !== "2D" && calculations}
-          </div>}
-
-          {tab === "2D" && !showElbow && (
-            <div className="min-w-0 space-y-3 self-start">
-              <section className="rounded-lg border border-border bg-secondary/30 p-3">
-                <h3 className="text-xs font-medium">2D development</h3>
-                {geo && !("error" in geo) ? (
-                  <>
-                    <DevelopmentPreview geo={geo} />
-                    <p className="text-center text-xs text-muted-foreground">Flat area {(geo.area / 1e6).toFixed(3)} m² per piece</p>
-                  </>
-                ) : (
-                  <p className={cn("flex min-h-[12rem] items-center justify-center text-center text-xs", touched ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>
-                    {touched ? ("problem" in built ? built.problem : geo && "error" in geo ? geo.error : "") : "Type the sizes to see the flat pattern."}
-                  </p>
-                )}
-              </section>
-              {calculations}
+            {tab !== "2D" && baseTab !== "2D" && calculations}
+            </>}
             </div>
-          )}
+            {baseTab === "2D" && (tab === "2D" ? (
+              <aside className="self-start rounded-lg border border-border bg-primary/5 p-3 text-center">
+                <h3 className="flex items-center justify-center gap-1.5 text-sm font-semibold"><Sigma className="h-4 w-4 text-primary" /> Calculations</h3>
+                {([["Area", totals?.area.toFixed(3), "m²"], ["Weight", totals?.weight.toFixed(2), "kg"], ["Paint Area", totals?.paint.toFixed(3), "m²"]] as const).map(([label, value, unit]) => (
+                  <div key={label} className="mt-3">
+                    <div className="text-xs text-muted-foreground">{label}</div>
+                    <div className="text-base font-semibold tabular-nums">{value ?? "—"} {unit}</div>
+                  </div>
+                ))}
+                {explanation && !showElbow && (
+                  <details className="mt-3 text-left text-[11px]">
+                    <summary className="cursor-pointer text-primary">Equations</summary>
+                    {explanation.lines.map((l) => <p key={l.label} className="mt-1 break-words"><span className="text-muted-foreground">{l.label}: </span>{l.formula} = {l.result}</p>)}
+                  </details>
+                )}
+              </aside>
+            ) : calculations)}
+            </div>
+          </div>
         </div>
 
         {touched && "problem" in built && tab !== "2D" && <p className="text-xs text-amber-700 dark:text-amber-300">{built.problem}</p>}
 
-        {!showElbow && <DialogFooter>
+        <DialogFooter className="items-center gap-2 border-t border-border pt-3 sm:space-x-0">
+          {baseTab === "2D" && !editing && (
+            <div className="mr-auto flex gap-2">
+              {templateName === null ? (
+                <Button type="button" variant="outline" disabled={!current || !!oneD} onClick={() => setTemplateName("")}><Save className={iconCls} /> Save as Template</Button>
+              ) : (
+                <>
+                  <Input autoFocus className="w-48" value={templateName} placeholder="Template name" aria-label="Template name" onChange={(e) => setTemplateName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") saveTemplate(); }} />
+                  <Button type="button" disabled={!templateName.trim()} onClick={saveTemplate}>Save</Button>
+                  <Button type="button" variant="secondary" onClick={() => setTemplateName(null)}>Close</Button>
+                </>
+              )}
+            </div>
+          )}
           <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
-          {!editing && <Button variant="outline" disabled={!ok || busy} onClick={() => void save(true)} title="Add this part and keep the window open for the next one">Add &amp; add another</Button>}
-          <Button disabled={!ok || busy} onClick={() => void save(false)}>
-            {busy ? <Loader2 className="animate-spin" /> : editing ? null : <Plus />} {editing ? "Save changes" : "Add part"}
-          </Button>
-        </DialogFooter>}
+          {!editing && !showElbow && <Button variant="outline" disabled={!ok || busy} onClick={() => void save(true)} title="Add this part and keep the window open for the next one">Add &amp; add another</Button>}
+          {showElbow ? (
+            <Button disabled={!!elbowError || busy} onClick={() => void addElbow()}>
+              {busy ? <Loader2 className="animate-spin" /> : <Plus />} {pieces.length ? `Add ${pieces.length} segments to Part List` : "Add to Part List"}
+            </Button>
+          ) : (
+            <Button disabled={!ok || busy} onClick={() => void save(false)}>
+              {busy ? <Loader2 className="animate-spin" /> : editing ? null : <Plus />} {editing ? "Save changes" : "Add to Part List"}
+            </Button>
+          )}
+        </DialogFooter>
         </>)}
       </DialogContent>
     </Dialog>
