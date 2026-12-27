@@ -22,9 +22,9 @@ function place(sh: Sheet, g: Group, x: number, y: number): Item | null {
 }
 
 describe("manual spacing = optimiser spacing", () => {
-  it("leaves exactly the gap the optimiser leaves (spacing rounded up to the grid), not less", () => {
+  it("lets two rectangles come exactly one spacing apart, not less", () => {
     const sh = newSheet(5, "st37");
-    const g = grp(1, 490, 490); // the size in the screenshot: optimiser pitch 500 mm => 10 mm gap
+    const g = grp(1, 490, 490); // the size in the screenshot: the grid used to force a 10 mm gap
     const a = place(sh, g, 100, 100) as Item;
     expect(a).not.toBeNull();
     const b = startNew(g);
@@ -32,7 +32,7 @@ describe("manual spacing = optimiser spacing", () => {
     for (let i = 1; i <= 80; i++) moveTo(b, S, 1500 - i * 15 - b.off[0], 350 - b.off[1]); // drag it against A
     const ab = bbox(sides(a).o);
     const bb = bbox(sides(b.it).o);
-    expect(bb[0] - ab[2]).toBeCloseTo(10);
+    expect(bb[0] - ab[2]).toBeCloseTo(S.gp);
   });
 
   it("refuses to drop a part inside the free zone around another part", () => {
@@ -46,11 +46,12 @@ describe("manual spacing = optimiser spacing", () => {
       if (!transfer(s, S, sh, 0, [right + gap + 245, a.y + 245])) return null;
       return bbox(sides(s.it).o)[0] - right;
     };
-    expect(drop(5)).toBeNull(); // the old rule (>= 4.5 mm) allowed this
+    expect(drop(5)).toBeCloseTo(S.gp);
+    expect(drop(4.5) ?? S.gp).toBeGreaterThanOrEqual(S.gp); // refused, or snapped to a legal spot
     expect(drop(2)).toBeNull();
     expect(drop(0)).toBeNull();
     expect(drop(10)).toBeCloseTo(10);
-    expect(drop(7.5)).toBeCloseTo(10); // snaps to the grid, so it lands on the first legal spot
+    expect(drop(7.5)).toBeCloseTo(10); // snaps to the grid
   });
 
   it("parts always sit on the optimiser's grid", () => {

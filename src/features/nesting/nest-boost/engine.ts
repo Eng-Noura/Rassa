@@ -1,5 +1,6 @@
 // Nest Boost engine — DXF parsing, part separation and grid-based sheet nesting.
 import { tidyPack } from "./tidy";
+import { UNIT, boxesClear, cellSpan, isRect, type Box } from "./exact-rect";
 // Pure client-side code (uses Path2D / canvas), no server or database involved.
 
 export type Pt = [number, number];
@@ -1625,8 +1626,7 @@ function seedOf(S: Settings, sh: Sheet): Seed {
   const grid = new Uint8Array(S.GW * S.GH);
   let used = 0;
   for (const it of sh.items) {
-    const cs = cellsOf(S, it.g, it.rot);
-    const [ax, ay] = cellOrigin(S, cs, it.x, it.y);
+    const { cs, ax, ay } = footprint(S, it, it.x, it.y);
     used = Math.max(used, ax + cs.maxC + 1);
     cs.rows.forEach((runs, r) => {
       const gy = ay + r;
@@ -2072,29 +2072,23 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
   return out;
 }
 
-/** Sheets packed in order when every part is a plain rectangle; null otherwise, or when the spacing check refuses it. */
+/** Sheets packed in order, to the millimetre, when every part is a plain rectangle; null otherwise. */
 export function tidyRectangles(S: Settings, parts: Group[], rots: number[]): Sheet[] | null {
-  const rectangle = (g: Group) => !g.holes.length && !g.extra?.length && Math.abs(g.area - g.w * g.h) <= g.w * g.h * 0.001;
-  if (!parts.length || parts.length > 1500 || !parts.every(rectangle)) return null;
-  const keep = rots.some((r) => r % 180 === 0), quarter = rots.find((r) => r % 180 === 90);
-  // one spare cell per part is tried only if the exact size is refused by the grid
-  for (const spare of [0, 1]) {
-    const cells = (v: number) => Math.ceil((v + S.gp) / S.cell - 1e-6) + spare;
-    const sizes = parts.map((g) => ({ w: cells(g.w), h: cells(g.h), keep, turn: quarter !== undefined }));
-    const spots = tidyPack(sizes, S.GW, S.GH);
-    if (!spots) continue;
-    const sheets: Sheet[] = spots.map((list) => ({
-      items: list.map((p) => ({ g: parts[p.i], rot: p.turned ? quarter! : (rots.find((r) => r % 180 === 0) ?? 0), x: S.mg + p.col * S.cell, y: S.mg + p.row * S.cell })),
-      th: 0,
-      material: "",
-      // as in the searched sheets: the right-most grid column that is taken
-      used: Math.max(...list.map((p) => p.col + (p.turned ? sizes[p.i].h : sizes[p.i].w))),
-    }));
-    const clear = sheets.every((sh) => sh.items.every((it) => !isBad(startPick(sh, 0, it, [it.x, it.y]), S)));
-    sheets.forEach((sh) => delete sh.grid);
-    if (clear) return sheets;
-  }
-  return null;
+  if (!parts.length || parts.length > 1500 || !parts.every((g) => isRect(g, 0))) return null;
+  const upright = rots.find((r) => r % 180 === 0), quarter = rots.find((r) => r % 180 === 90);
+  // every part and the sheet are widened by one gap, so that neighbours end up exactly one gap apart
+  const size = (v: number) => Math.ceil((v + S.gp) * UNIT - 1e-4);
+  const room = (v: number) => Math.floor((v - 2 * S.mg + S.gp) * UNIT + 1e-4);
+  const sizes = parts.map((g) => ({ w: size(g.w), h: size(g.h), keep: upright !== undefined, turn: quarter !== undefined }));
+  const spots = tidyPack(sizes, room(S.W), room(S.H));
+  if (!spots) return null;
+  return spots.map((list) => ({
+    items: list.map((p) => ({ g: parts[p.i], rot: p.turned ? quarter! : (upright ?? 0), x: S.mg + p.col / UNIT, y: S.mg + p.row / UNIT })),
+    th: 0,
+    material: "",
+    // as in the searched sheets: the right-most grid column that is taken
+    used: Math.max(...list.map((p) => Math.ceil((p.col + (p.turned ? sizes[p.i].h : sizes[p.i].w)) / UNIT / S.cell))),
+  }));
 }
 
 // ----------------------------------------------------- manual editing (pick up)
@@ -2272,23 +2266,50 @@ function cellsHit(a: Cells, ax: number, ay: number, b: Cells, bx: number, by: nu
   return false;
 }
 
+/** mm */
+const SLIVER = 0.25;
+
+const boxAt = (it: Item, x: number, y: number): Box => {
+  const b = rotBox(it.g, it.rot);
+  return [x, y, x + b.w, y + b.h];
+};
+
+/** The cells a part takes at (x, y). A rectangle need not sit on the grid, so its cells follow from where it really is. */
+function footprint(S: Settings, it: Item, x: number, y: number): { cs: Cells; ax: number; ay: number } {
+  if (!isRect(it.g, it.rot)) {
+    const cs = cellsOf(S, it.g, it.rot);
+    const [ax, ay] = cellOrigin(S, cs, x, y);
+    return { cs, ax, ay };
+  }
+  // Used against other shapes only (two rectangles are measured directly). Their cells are drawn on a canvas, which
+  // can miss a sliver of a cell, so the rectangle keeps a little extra.
+  const [ax, ay, w, h] = cellSpan(boxAt(it, x, y), S.gp + 2 * SLIVER, S.x0, S.cell);
+  const run = Int32Array.of(0, w - 1);
+  return { cs: { pad: 0, minC: 0, maxC: w - 1, minR: 0, maxR: h - 1, rows: Array.from({ length: h }, () => run) }, ax, ay };
+}
+
 /** True when part `it` (at x, y) would break the sheet's grid limits or share a cell with any of `oth`. */
 function gridBad(S: Settings, sh: Sheet, it: Item, x: number, y: number, oth: Other[]): boolean {
-  const cs = cellsOf(S, it.g, it.rot);
-  const [ax, ay] = cellOrigin(S, cs, x, y);
+  const { cs, ax, ay } = footprint(S, it, x, y);
+  const rect = isRect(it.g, it.rot);
   const W = sh.W ?? S.W;
   const H = sh.H ?? S.H;
   const GW = Math.floor((W - 2 * S.mg + S.gp) / S.cell);
   const GH = Math.floor((H - 2 * S.mg + S.gp) / S.cell);
   // a solo sheet has no margin / spacing grid: its bounds are checked on the bounding box (isBad / groupBad)
-  if (!sh.solo && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
+  // a rectangle is held to the edge margin by its bounding box alone (isBad / groupBad)
+  if (!sh.solo && !rect && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
   const reach = S.gp + 2 * S.cell;
   const b0 = bbox(sides(it).o);
   const b: BBox = [b0[0] + x - it.x, b0[1] + y - it.y, b0[2] + x - it.x, b0[3] + y - it.y];
   for (const o of oth) {
     if (b[0] > o.bb[2] + reach || o.bb[0] > b[2] + reach || b[1] > o.bb[3] + reach || o.bb[1] > b[3] + reach) continue;
-    const oc = cellsOf(S, o.it.g, o.it.rot);
-    const [bx, by] = cellOrigin(S, oc, o.it.x, o.it.y);
+    // two rectangles: the true distance decides
+    if (rect && isRect(o.it.g, o.it.rot)) {
+      if (!boxesClear(boxAt(it, x, y), boxAt(o.it, o.it.x, o.it.y), S.gp)) return true;
+      continue;
+    }
+    const { cs: oc, ax: bx, ay: by } = footprint(S, o.it, o.it.x, o.it.y);
     if (cellsHit(cs, ax, ay, oc, bx, by)) return true;
   }
   return false;
@@ -2374,6 +2395,7 @@ export function regap(res: OptResult, S: Settings, mg: number, gp: number): { S:
   for (const sh of res.sheets) {
     if (sh.solo || ownSet(sh)) continue; // a solo sheet has no margin / spacing grid
     for (const it of sh.items) {
+      if (isRect(it.g, it.rot)) continue; // placed to the millimetre: stays where it is
       it.x = snapV(nS, it.x);
       it.y = snapV(nS, it.y);
     }
