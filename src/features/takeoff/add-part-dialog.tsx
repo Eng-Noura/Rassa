@@ -22,6 +22,8 @@ import { ManualDrawing } from "./manual-drawing/manual-drawing";
 import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
 import type { Sketch } from "@/lib/sketch/model";
 import type { Solved } from "@/lib/sketch/solve";
+import { ShapeLibrary } from "./shape-library";
+import { DevelopmentPreview } from "./development-preview";
 import type { PartSide, PartType, TakeoffPartRow } from "./types";
 
 type Tab = "2D" | "1D" | "ACC";
@@ -37,16 +39,10 @@ const CylinderIcon = () => <Svg><ellipse cx="12" cy="5" rx="8" ry="3" /><path d=
 const CylPartIcon = () => <Svg><path d="M5 6c4-2 10-2 14 0v12c-4-2-10-2-14 0z" /><path d="M5 6c4 2 10 2 14 0" /></Svg>;
 const ArcIcon = () => <Svg><path d="M2.5 15C6 7 18 7 21.5 15l-4 1.5C15 12 9 12 6.5 16.5z" /></Svg>;
 
-const SHAPE_BUTTONS: [ShapeName, React.ReactNode][] = [
-  ["Rectangle", <Square key="r" className={iconCls} />],
-  ["Triangle", <TriangleIcon key="t" className={iconCls} />],
-  ["Trapezoid", <TrapezoidIcon key="z" />],
-  ["Circle", <CircleIcon key="c" className={iconCls} />],
-  ["Cone", <ConeIcon key="o" />],
-  ["Cylinder", <CylinderIcon key="y" />],
-  ["Cylinder part", <CylPartIcon key="p" />],
-  ["Arc", <ArcIcon key="a" />],
-];
+const SHAPE_ICONS: Record<ShapeName, React.ReactNode> = {
+  Rectangle: <Square />, Triangle: <TriangleIcon />, Trapezoid: <TrapezoidIcon />, Circle: <CircleIcon />,
+  Cone: <ConeIcon />, Cylinder: <CylinderIcon />, "Cylinder part": <CylPartIcon />, Arc: <ArcIcon />,
+};
 
 interface F {
   itemNo: string; description: string; material: string; qty: string; side: PartSide; paintSides: "1" | "2"; posNo: string; remark: string;
@@ -122,6 +118,9 @@ const NumInput = ({ value, onChange, placeholder, autoFocus, disabled }: { value
   <Input type="number" min={0} step="any" inputMode="decimal" value={value} placeholder={placeholder} autoFocus={autoFocus} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
 );
 
+/** Shapes with no "round hole" box: a hole ticked on an earlier shape must not be taken off their area. */
+const NO_HOLE: ReadonlySet<F["shape"]> = new Set(["Custom", "Cone", "Cylinder", "Arc", "Cylinder part"]);
+
 type Built = { body: { partType: PartType; thicknessMm: number | null; geometry: Record<string, unknown>; areaFormula: string | null }; name: string } | { problem: string };
 
 function shapeInput(f: F): ShapeInput {
@@ -130,7 +129,7 @@ function shapeInput(f: F): ShapeInput {
     length: nOrNull(f.length), width: nOrNull(f.width), d1: nOrNull(f.d1), d2: nOrNull(f.d2), a: nOrNull(f.a), b: nOrNull(f.b),
     height: nOrNull(f.height), height2: cut ? nOrNull(f.height2) : null, radius: nOrNull(f.radius), angle: nOrNull(f.angle),
     definedBy: f.cpBy === "Slope" && !cut ? "Chord" : f.cpBy, value: nOrNull(f.cpValue), rightTrap: false,
-    hole: f.hasHole ? nOrNull(f.hole) : null, cutouts: nOrNull(f.cutouts), areaOverride: null,
+    hole: f.hasHole && !NO_HOLE.has(f.shape) ? nOrNull(f.hole) : null, cutouts: nOrNull(f.cutouts), areaOverride: null,
   };
 }
 
@@ -273,7 +272,7 @@ export function AddPartDialog({
 
   const built = build(f, tab);
   const ok = !("problem" in built);
-  const noHole = f.shape === "Custom" || f.shape === "Cone" || f.shape === "Cylinder" || f.shape === "Arc" || f.shape === "Cylinder part";
+  const noHole = NO_HOLE.has(f.shape);
   const touched = [f.length, f.width, f.a, f.b, f.d1, f.d2, f.height, f.radius, f.cpValue, f.thk, f.profile, f.hrLength, f.od, f.pipeLength].some((v) => v.trim() !== "");
 
   // numbers of the equation preview
@@ -338,9 +337,33 @@ export function AddPartDialog({
     } else onOpenChange(false);
   }
 
-  const title = editing ? "Edit part" : tab === "2D" ? "Add part by dimensions" : tab === "1D" ? "Add section / pipe" : "Add accessory";
-  const desc = editing ? "Change the size or any other field — the area, weight and paint area are worked out again." : tab === "2D" ? "Pick the shape and type its size (mm) — it is added to the Part List with its area, weight and paint area worked out."
+  const title = editing ? "Edit part" : tab === "2D" ? "Add part" : tab === "1D" ? "Add section / pipe" : "Add accessory";
+  const desc = editing ? "Change the size or any other field — the area, weight and paint area are worked out again." : tab === "2D" ? "Choose a shape from the library, or draw your own. All sizes are in mm."
     : tab === "1D" ? "Type the profile (or pipe) and its cut length in mm." : "A bought-out item: priced per unit, not nested.";
+
+  const calculations = (
+    <div className="rounded-md border border-border bg-primary/5 p-3">
+      <button type="button" className="flex w-full items-center justify-between text-xs font-medium text-foreground" onClick={() => setShowEq((v) => !v)}>
+        <span className="flex items-center gap-1.5"><Sigma className="h-3.5 w-3.5" /> Calculations</span>
+        <span className="text-muted-foreground">{showEq ? "Hide equations" : "Show equations"}</span>
+      </button>
+      <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+        {tab !== "ACC" && <div><span className="text-muted-foreground">Total Area</span><div className="font-semibold tabular-nums">{computed ? computed.totalArea.toFixed(3) : "—"} m²</div></div>}
+        {tab !== "ACC" && <div><span className="text-muted-foreground">Paint Area</span><div className="font-semibold tabular-nums">{computed ? computed.paintAreaSqm.toFixed(3) : "—"} m²</div></div>}
+        <div><span className="text-muted-foreground">Weight</span><div className="font-semibold tabular-nums text-primary">{computed ? computed.weightKg.toFixed(1) : "—"} kg</div></div>
+      </div>
+      {showEq && explanation && (
+        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1.5 border-t border-border pt-2 text-xs">
+          {explanation.lines.map((line) => (
+            <div key={line.label} className="min-w-[160px]">
+              <div className="text-muted-foreground">{line.label}</div>
+              <div className="font-mono text-foreground">{line.formula} <span className="text-muted-foreground">=</span> <span className="font-semibold">{line.result}</span></div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -348,7 +371,7 @@ export function AddPartDialog({
         // the drawing tab needs room: a wide window, or the whole screen
         className={cn(
           "w-[calc(100vw-1rem)] overflow-y-auto p-4 sm:p-6",
-          full ? "h-[100dvh] max-h-none w-screen max-w-none content-start gap-3 rounded-none sm:p-4" : drawing ? "max-h-[95vh] max-w-[84rem]" : "max-h-[92vh] max-w-2xl",
+          full ? "h-[100dvh] max-h-none w-screen max-w-none content-start gap-3 rounded-none sm:p-4" : drawing || tab === "2D" ? "max-h-[95vh] max-w-[84rem]" : "max-h-[92vh] max-w-2xl",
         )}
         // Esc cancels the current drawing tool, and a stray click outside must not throw a drawing away
         onEscapeKeyDown={(e) => { if (drawing) e.preventDefault(); }}
@@ -370,14 +393,13 @@ export function AddPartDialog({
 
         {canDraw && (
           <div className={cn("grid grid-cols-2 gap-2", drawing && "max-w-md")} role="tablist">
-            <Button type="button" role="tab" aria-selected={!drawing} variant={drawing ? "outline" : "default"} onClick={() => setMode("size")}>By Dimensions</Button>
+            <Button type="button" role="tab" aria-selected={!drawing} variant={drawing ? "outline" : "default"} onClick={() => setMode("size")}>Shape Library</Button>
             <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
           </div>
         )}
         {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} fullScreen={full} onChange={onSketch} initial={initial} /><AddDrawnPart state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
         {drawing && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">A drawing cannot be added as a part yet: saving is the next step.</p>
+          <div className="flex justify-end">
             <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
           </div>
         )}
@@ -387,15 +409,6 @@ export function AddPartDialog({
             This plate has its own area formula (shown below), so it is kept as it is. Pick a shape to work its area out from sizes instead.
           </p>
         )}
-        {tab === "2D" && (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {SHAPE_BUTTONS.map(([k, icon]) => (
-              <Button key={k} type="button" variant={f.shape === k ? "default" : "outline"} onClick={() => { set("shape", k); setFormulaOverride(null); setFormulaUnlocked(false); }}>
-                {icon} {k}
-              </Button>
-            ))}
-          </div>
-        )}
         {tab === "1D" && (
           <div className="grid grid-cols-2 gap-2">
             <Button type="button" variant={f.kind1d === "HOT_ROLLED" ? "default" : "outline"} onClick={() => set("kind1d", "HOT_ROLLED")}>Hot rolled section</Button>
@@ -403,8 +416,15 @@ export function AddPartDialog({
           </div>
         )}
 
-        <div className={`grid grid-cols-1 gap-3 ${tab === "2D" ? "sm:grid-cols-[1fr_11.5rem]" : ""}`}>
-          <div className="space-y-3">
+        <div className={cn("grid grid-cols-1 gap-4", tab === "2D" && "lg:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-cols-[19rem_minmax(0,1fr)_23rem]")}>
+          {tab === "2D" && (
+            <ShapeLibrary
+              selected={f.shape} icons={SHAPE_ICONS}
+              onPick={(k) => { set("shape", k); setFormulaOverride(null); setFormulaUnlocked(false); }}
+              onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
+            />
+          )}
+          <div className="min-w-0 space-y-3">
             {/* ---------------- 2D sizes ---------------- */}
             {tab === "2D" && f.shape === "Custom" && (
               <div className="grid grid-cols-2 gap-2">
@@ -615,45 +635,25 @@ export function AddPartDialog({
               </div>
             )}
 
-            <div className="rounded-md border border-border bg-primary/5 p-3">
-              <button type="button" className="flex w-full items-center justify-between text-xs font-medium text-foreground" onClick={() => setShowEq((v) => !v)}>
-                <span className="flex items-center gap-1.5"><Sigma className="h-3.5 w-3.5" /> Equation preview</span>
-                <span className="text-muted-foreground">{showEq ? "Hide" : "Show"}</span>
-              </button>
-              <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
-                {tab !== "ACC" && <div><span className="text-muted-foreground">Total Area</span><div className="font-semibold tabular-nums">{computed ? computed.totalArea.toFixed(3) : "—"} m²</div></div>}
-                {tab !== "ACC" && <div><span className="text-muted-foreground">Paint Area</span><div className="font-semibold tabular-nums">{computed ? computed.paintAreaSqm.toFixed(3) : "—"} m²</div></div>}
-                <div><span className="text-muted-foreground">Weight</span><div className="font-semibold tabular-nums text-primary">{computed ? computed.weightKg.toFixed(1) : "—"} kg</div></div>
-              </div>
-              {showEq && explanation && (
-                <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1.5 border-t border-border pt-2 text-xs">
-                  {explanation.lines.map((line) => (
-                    <div key={line.label} className="min-w-[160px]">
-                      <div className="text-muted-foreground">{line.label}</div>
-                      <div className="font-mono text-foreground">{line.formula} <span className="text-muted-foreground">=</span> <span className="font-semibold">{line.result}</span></div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            {tab !== "2D" && calculations}
           </div>
 
           {tab === "2D" && (
-            <div className="flex flex-col items-center justify-center gap-2 self-start rounded-lg border border-border bg-secondary/30 p-2 sm:min-h-[16rem]">
-              {geo && !("error" in geo) ? (
-                <>
-                  <ShapeDrawing geo={geo} />
-                  <p className="text-center text-xs text-muted-foreground">
-                    {geo.w.toFixed(1)} × {geo.h.toFixed(1)} mm
-                    <br />
-                    area {Math.round(geo.area)} mm²
+            <div className="min-w-0 space-y-3 self-start">
+              <section className="rounded-lg border border-border bg-secondary/30 p-3">
+                <h3 className="text-xs font-medium">2D development</h3>
+                {geo && !("error" in geo) ? (
+                  <>
+                    <DevelopmentPreview geo={geo} />
+                    <p className="text-center text-xs text-muted-foreground">Flat area {(geo.area / 1e6).toFixed(3)} m² per piece</p>
+                  </>
+                ) : (
+                  <p className={cn("flex min-h-[12rem] items-center justify-center text-center text-xs", touched ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>
+                    {touched ? ("problem" in built ? built.problem : geo && "error" in geo ? geo.error : "") : "Type the sizes to see the flat pattern."}
                   </p>
-                </>
-              ) : (
-                <p className={`text-center text-xs ${touched ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground"}`}>
-                  {touched ? ("problem" in built ? built.problem : geo && "error" in geo ? geo.error : "") : "The part is drawn here as you type."}
-                </p>
-              )}
+                )}
+              </section>
+              {calculations}
             </div>
           )}
         </div>
@@ -670,22 +670,5 @@ export function AddPartDialog({
         </>)}
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** The outline of the part (and its hole), drawn to fit a 168 × 112 px box. */
-function ShapeDrawing({ geo }: { geo: { outer: [number, number][]; holes: [number, number][][]; w: number; h: number } }) {
-  const W = 168, H = 112, pad = 6;
-  const all = geo.outer;
-  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-  const sc = Math.min((W - 2 * pad) / Math.max(maxX - minX, 1e-9), (H - 2 * pad) / Math.max(maxY - minY, 1e-9));
-  const ox = (W - (maxX - minX) * sc) / 2, oy = (H - (maxY - minY) * sc) / 2;
-  const path = (pts: [number, number][]) => pts.map((p, i) => `${i ? "L" : "M"}${(ox + (p[0] - minX) * sc).toFixed(1)} ${(H - oy - (p[1] - minY) * sc).toFixed(1)}`).join(" ") + "Z";
-  const d = [geo.outer, ...geo.holes].map(path).join(" ");
-  return (
-    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
-      <path d={d} fillRule="evenodd" className="fill-primary/15 stroke-primary" strokeWidth="1.5" />
-    </svg>
   );
 }
