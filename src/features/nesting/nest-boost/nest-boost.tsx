@@ -25,6 +25,9 @@ import { classifyAll, type FitResult } from "../segmentation/fit";
 import { SegmentTool } from "../segmentation/segment-tool";
 import { childrenOf, commitSegmentation, expandRemoval, patchGroup, removeSegmentation } from "../segmentation/commit";
 import type { Plan } from "../segmentation/planner";
+import { confirmElbow, elbowOf, elbowUnconfirmed } from "../segmentation/elbow-segments";
+import { elbowPieces } from "@/lib/develop/elbow";
+import { DevelopmentPreview } from "@/features/takeoff/development-preview";
 import { decodeSnapshot, encodeSnapshot } from "./persist";
 import { AutosaveBadge, useNestingAutosave } from "../use-nesting-autosave";
 import { useEditLinkedPart } from "../edit-linked-part";
@@ -487,6 +490,17 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     const deleted = new Set(r.deleted);
     const left = requested.filter((id) => groupsRef.current.some((g) => g.id === id && (!g.partId || deleted.has(g.partId))));
     if (left.length) removeParts(left);
+  };
+
+  // an elbow waiting for its segments to be checked and confirmed
+  const [elbowId, setElbowId] = React.useState<number | null>(null);
+  const elbowRow = groups.find((g) => g.id === elbowId);
+  const approveElbow = () => {
+    if (elbowId === null) return;
+    const next = confirmElbow(groupsRef.current, elbowId, counters.current);
+    setG(next);
+    setElbowId(null);
+    toast.success("Segments added under the elbow — run the nest.");
   };
 
   /** "Approve" in the Segment dialog: the pieces become parts of the nest, the original stays as "Segmented". */
@@ -1365,7 +1379,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               <Scissors /> Segment part
             </DropdownMenuItem>
           )}
-          {isParent && (
+          {elbowOf(g) && (
+            <DropdownMenuItem onSelect={() => setElbowId(g.id)}>
+              <Scissors /> {elbowUnconfirmed(g) ? "Confirm segments" : "View segments"}
+            </DropdownMenuItem>
+          )}
+          {isParent && !elbowOf(g) && (
             <>
               <DropdownMenuItem onSelect={() => setSegGroup(g)}>
                 <Scissors /> Edit segmentation
@@ -1411,6 +1430,13 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     newIds.has(g.id) ? "bg-emerald-100 dark:bg-emerald-950/40" : checked.has(g.id) ? "bg-primary/5" : g.seg?.role === "child" ? "bg-secondary/40" : "";
   /** Status badge for parts that are not plain "fits the sheet": solo sheet, needs segmentation, unplaceable. */
   const fitBadge = (g: Group) => {
+    if (elbowUnconfirmed(g)) {
+      return (
+        <button type="button" onClick={() => setElbowId(g.id)} className="mt-0.5 inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 underline dark:bg-amber-950/40 dark:text-amber-200">
+          CONFIRM {elbowOf(g)!.gores} SEGMENTS
+        </button>
+      );
+    }
     if (g.seg?.role === "parent") {
       const n = g.seg.childIds?.length ?? 0;
       return (
@@ -2377,6 +2403,31 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       <NestThicknessDialog fileImport={fileImport} />
 
       <ImportReviewDialog fileImport={fileImport} />
+
+      <Dialog open={!!elbowRow} onOpenChange={(v) => !v && setElbowId(null)}>
+        <DialogContent className="max-w-3xl">
+          {elbowRow && elbowOf(elbowRow) && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{elbowRow.name}: segments</DialogTitle>
+                <DialogDescription>Ø{elbowOf(elbowRow)!.od} × {elbowRow.th} mm, radius {elbowOf(elbowRow)!.radius} mm, {elbowOf(elbowRow)!.angle}°. Mean diameter, no weld or bend allowance.</DialogDescription>
+              </DialogHeader>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {elbowPieces(elbowOf(elbowRow)!).map((p) => (
+                  <figure key={p.name} className="rounded-md border border-border p-2 text-center text-xs">
+                    <DevelopmentPreview geo={{ outer: p.outline, holes: [] }} />
+                    <figcaption>{p.name}, seam at {p.seam}, × {elbowRow.qty}</figcaption>
+                  </figure>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="secondary" onClick={() => setElbowId(null)}>Close</Button>
+                {elbowUnconfirmed(elbowRow) && <Button onClick={approveElbow}>Confirm segments</Button>}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <SegmentTool
         open={!!segGroup}

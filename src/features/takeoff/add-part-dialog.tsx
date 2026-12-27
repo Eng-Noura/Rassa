@@ -24,8 +24,7 @@ import type { Sketch } from "@/lib/sketch/model";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
 import type { LibraryKey } from "./shape-catalog";
-import { elbowProblem } from "@/lib/develop/elbow";
-import { addElbowParts, elbowPieces } from "./elbow-parts";
+import { elbowPieces, elbowPlate, elbowProblem, type ElbowShape } from "@/lib/develop/elbow";
 import { DevelopmentPanel, type Pattern } from "./development-panel";
 import { GRADES, MATERIALS, splitMaterial } from "./material-grade";
 import { bend, loft, ring, tube, type Face } from "./shape-3d";
@@ -258,7 +257,7 @@ export function AddPartDialog({
   // the elbow has its own sizes; they are kept while other shapes are looked at
   const [elbowOn, setElbowOn] = React.useState(false);
   const [elbow, setElbow] = React.useState<ElbowForm>(emptyElbow);
-  const showElbow = tab === "2D" && !editing && elbowOn && !oneD;
+  const showElbow = tab === "2D" && elbowOn && !oneD;
   // the drawing tab stays mounted once opened, so switching tabs keeps the sketch; closing the window drops it
   const [mode, setMode] = React.useState<"size" | "draw">("size");
   const [drawn, setDrawn] = React.useState(false);
@@ -294,6 +293,12 @@ export function AddPartDialog({
     setOneD(null);
     setTemplateName(null);
     setPast({ list: [], i: -1 });
+    const stored = (editing?.geometry as { elbow?: ElbowShape } | null | undefined)?.elbow;
+    if (editing && stored) {
+      setElbow({ name: editing.description, od: String(stored.od), thk: str(editing.thicknessMm), radius: String(stored.radius), angle: String(stored.angle), gores: String(stored.gores), qty: String(editing.qty), material: editing.material ?? "", side: editing.side, paintSides: String(editing.paintSides), posNo: editing.posNo ?? "", remark: editing.remark ?? "" });
+      setElbowOn(true);
+      return;
+    }
     if (!editing || baseTab !== "2D") return;
     // a part that was drawn opens on its drawing
     let alive = true;
@@ -400,27 +405,32 @@ export function AddPartDialog({
   const pieces = showElbow ? elbowPieces(spec) : [];
   const elbowQty = Number(elbow.qty);
   const elbowError = !showElbow ? "" : elbowProblem(spec) || (!elbow.name.trim() ? "Enter the name." : !(Number.isInteger(elbowQty) && elbowQty > 0) ? "Enter the quantity." : "");
-  const elbowTotals = pieces.reduce((t, g) => {
-    const c = computeTakeoffPart({ partType: "PLATE", geometry: g.geometry, qty: elbowQty > 0 ? elbowQty : 1, thicknessMm: spec.thk, paintSides: Number(elbow.paintSides), areaFormula: null, buyWeightKg: null });
-    return { area: t.area + c.totalArea, paint: t.paint + c.paintAreaSqm, weight: t.weight + c.weightKg };
-  }, { area: 0, paint: 0, weight: 0 });
-  const totals = showElbow ? (pieces.length ? elbowTotals : null) : computed ? { area: computed.totalArea, paint: computed.paintAreaSqm, weight: computed.weightKg } : null;
+  const plate = pieces.length ? elbowPlate(spec) : null;
+  const whole = plate ? computeTakeoffPart({ partType: "PLATE", geometry: { length: plate.lengthMm / 1000, width: plate.widthMm / 1000 }, qty: elbowQty > 0 ? elbowQty : 1, thicknessMm: spec.thk, paintSides: Number(elbow.paintSides), areaFormula: String(plate.netAreaM2), buyWeightKg: null }) : null;
+  const totals = showElbow ? (whole ? { area: whole.totalArea, paint: whole.paintAreaSqm, weight: whole.weightKg } : null) : computed ? { area: computed.totalArea, paint: computed.paintAreaSqm, weight: computed.weightKg } : null;
   const setE = (k: keyof ElbowForm, v: string) => setElbow((p) => ({ ...p, [k]: v }));
 
-  async function addElbow() {
+  /** An elbow is ONE Part List row; its segments follow from these sizes. */
+  async function saveElbow() {
     if (elbowError) { toast.error(elbowError); return; }
+    const plate = elbowPlate(spec);
     setBusy(true);
-    let itemNo = nextItemNo;
-    const { added, noDxf } = await addElbowParts(pieces, {
-      drawingId, nextItemNo: () => itemNo++, name: elbow.name, thk: spec.thk, qty: elbowQty, material: elbow.material,
-      extra: { side: elbow.side, paintSides: Number(elbow.paintSides), posNo: elbow.posNo.trim() || null, remark: elbow.remark.trim() || null },
-    });
+    const res = await fetch(editing ? `/api/takeoff/parts/${editing.id}` : "/api/takeoff/parts", {
+      method: editing ? "PATCH" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        drawingId, itemNo: editing ? editing.itemNo : nextItemNo, description: elbow.name.trim(), material: elbow.material.trim() || null, side: elbow.side, qty: elbowQty,
+        paintSides: Number(elbow.paintSides), buyWeightKg: editing?.buyWeightKg ?? null, posNo: elbow.posNo.trim() || null, remark: elbow.remark.trim() || null,
+        partType: "PLATE", thicknessMm: spec.thk, areaFormula: null,
+        geometry: { length: plate.lengthMm / 1000, width: plate.widthMm / 1000, elbow: { od: spec.od, radius: spec.radius, angle: spec.angle, gores: spec.gores } },
+      }),
+    }).catch(() => null);
     setBusy(false);
-    if (noDxf.length) toast.warning(`Added without a DXF: ${noDxf.join(", ")}`);
-    if (added === pieces.length) { remember("Elbow"); toast.success(`${added} elbow segments added`); }
-    else toast.error(`Only ${added} of ${pieces.length} segments were added. Check the Part List before trying again.`);
-    // parts that were saved must show, and a second press must not add them twice
-    if (added) { onSaved(); onOpenChange(false); }
+    if (!res?.ok) { toast.error(editing ? "Failed to update the part" : "Failed to add the part"); return; }
+    if (!editing) remember("Elbow");
+    toast.success(`${editing ? "Part updated" : "Part added"} — ${elbow.name.trim()}`);
+    onSaved();
+    onOpenChange(false);
   }
 
   const patterns: Pattern[] = showElbow
@@ -464,7 +474,7 @@ export function AddPartDialog({
   const { material, grade } = splitMaterial(mat);
   const qtyValue = showElbow ? elbow.qty : f.qty;
   const setQty = (v: string) => (showElbow ? setE("qty", v) : set("qty", v));
-  const locked = !showElbow && !!editing?.groupId;
+  const locked = !!editing?.groupId;
   const mainFields = (
     <>
       <div className="grid grid-cols-3 gap-2">
@@ -487,7 +497,7 @@ export function AddPartDialog({
             <Input type="number" min={1} step={1} className="text-center" value={qtyValue} disabled={locked} onChange={(e) => setQty(e.target.value)} />
             <Button type="button" variant="outline" aria-label="More" disabled={locked} onClick={() => setQty(String((Number(qtyValue) || 0) + 1))}>+</Button>
           </div>
-          {locked && <span className="text-[11px]">From the assembly: {editing?.qtyPerAssembly} per assembly</span>}
+          {locked && !showElbow && <span className="text-[11px]">From the assembly: {editing?.qtyPerAssembly} per assembly</span>}
         </Field>
         <Field label="Unit"><Input value={tab === "ACC" ? f.unit : "Piece"} disabled readOnly /></Field>
       </div>
@@ -589,7 +599,7 @@ export function AddPartDialog({
                 </div>
               )}
               <ShapeLibrary
-                selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing ? "Elbow" : undefined}
+                selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing && !elbowOn ? "Elbow" : undefined}
                 onPick={pickShape} onOpen1d={editing ? undefined : openOneD}
                 onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
                 favorites={favorites} recent={recent} templates={editing ? [] : templates}
@@ -624,7 +634,7 @@ export function AddPartDialog({
                   <Field label="Paint"><select className={select} value={elbow.paintSides} onChange={(e) => setE("paintSides", e.target.value)}><option value="1">1 side</option><option value="2">2 sides</option></select></Field>
                   {elbowField("Pos. no. (optional)", "posNo", "text")}{elbowField("Remark (optional)", "remark", "text")}
                 </div>
-                <p className="text-xs text-muted-foreground">Patterns are on the mean diameter, with no weld or bend allowance. Each segment is added as its own plate.</p>
+                <p className="text-xs text-muted-foreground">Patterns are on the mean diameter, with no weld or bend allowance. Saved as one part; confirm its segments in 2D Nesting.</p>
               </>
             )}
             {!showElbow && <>
@@ -873,8 +883,8 @@ export function AddPartDialog({
           <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
           {!editing && !showElbow && <Button variant="outline" disabled={!ok || busy} onClick={() => void save(true)} title="Add this part and keep the window open for the next one">Add &amp; add another</Button>}
           {showElbow ? (
-            <Button disabled={!!elbowError || busy} onClick={() => void addElbow()}>
-              {busy ? <Loader2 className="animate-spin" /> : <Plus />} {pieces.length ? `Add ${pieces.length} segments to Part List` : "Add to Part List"}
+            <Button disabled={!!elbowError || busy} onClick={() => void saveElbow()}>
+              {busy ? <Loader2 className="animate-spin" /> : editing ? null : <Plus />} {editing ? "Save changes" : "Add to Part List"}
             </Button>
           ) : (
             <Button disabled={!ok || busy} onClick={() => void save(false)}>

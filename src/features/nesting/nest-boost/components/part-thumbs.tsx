@@ -1,5 +1,8 @@
 "use client";
 
+import { elbowOf } from "../../segmentation/elbow-segments";
+import { ShapeView3D } from "@/features/takeoff/shape-view-3d";
+import { bend, tube } from "@/features/takeoff/shape-3d";
 import * as React from "react";
 import {
 partColor,
@@ -7,6 +10,12 @@ path,type Group
 } from "../engine";
 
 export function PartThumb({ g }: { g: Group }) {
+  const elbow = elbowOf(g);
+  if (elbow) return <ShapeView3D faces={tube(bend(elbow.radius, elbow.angle, elbow.gores * 2), elbow.od / 2, 16)} label="Elbow" className="h-10 w-[60px]" />;
+  return <FlatThumb g={g} />;
+}
+
+function FlatThumb({ g }: { g: Group }) {
   const ref = React.useRef<HTMLCanvasElement>(null);
   React.useEffect(() => {
     const cv = ref.current;

@@ -2,6 +2,7 @@
  * Maps the Part List form payload (lengths in METRES, thickness in mm) to the Phase 1 part model (all mm).
  * Pure: the caller resolves `materialName` to a MaterialGrade and `section` to a LinearSection row.
  */
+import { elbowPlate } from "@/lib/develop/elbow";
 import type { TakeoffPartInputData } from "../validators/takeoff";
 import { normalizePlateDimensions, type SectionInput } from "../validators/part-model";
 import { evalFormula } from "./formula";
@@ -51,6 +52,18 @@ export function mapPartInput(input: TakeoffPartInputData) {
         return { partType: "FLAT_BAR" as const, common, materialName, section, props: { lengthMm: mToMm(g.length) } };
       }
       const vars = { width: g.width, length: g.length, thk: input.thicknessMm, qty: input.qty };
+      if (g.elbow) {
+        const e = elbowPlate({ ...g.elbow, thk: input.thicknessMm });
+        const gross = roundAreaM2((e.lengthMm * e.widthMm) / 1e6);
+        const size = { lengthMm: e.lengthMm, widthMm: e.widthMm };
+        const props = { ...size, thicknessMm: input.thicknessMm, shape: "CUSTOM" as const, grossAreaM2: gross, cutoutAreaM2: Math.max(0, roundAreaM2(gross - e.netAreaM2)) };
+        const outline = [{ x: 0, y: 0 }, { x: e.lengthMm, y: 0 }, { x: e.lengthMm, y: e.widthMm }, { x: 0, y: e.widthMm }];
+        const geometry = {
+          source: "SHAPE" as const, outline, holes: [], extentXMm: e.lengthMm, extentYMm: e.widthMm,
+          shapeParams: { kind: "CUSTOM" as const, elbow: g.elbow, areaFormula: String(e.netAreaM2) },
+        };
+        return { partType: "PLATE" as const, common, materialName, props, geometry };
+      }
       if (g.nestShape) {
         const outline = plateShapeGeometry(g.nestShape);
         const size = normalizePlateDimensions(outline.extentXMm, outline.extentYMm);

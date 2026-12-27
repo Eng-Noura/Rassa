@@ -33,3 +33,29 @@ export function elbowGores(spec: ElbowSpec, points = 180): Gore[] {
     return { name: `G${i + 1}`, kind: end ? "end" : "middle", seam, outline };
   });
 }
+
+/** What is stored on the one Part List row of an elbow (the thickness is the plate's). */
+export type ElbowShape = Omit<ElbowSpec, "thk">;
+
+export interface ElbowPiece extends Gore { w: number; h: number; areaMm2: number }
+
+export function elbowPieces(spec: ElbowSpec): ElbowPiece[] {
+  if (elbowProblem(spec)) return [];
+  return elbowGores(spec).map((g) => {
+    const w = Math.max(...g.outline.map((p) => p[0])), h = Math.max(...g.outline.map((p) => p[1]));
+    const areaMm2 = Math.abs(g.outline.reduce((sum, p, i) => { const q = g.outline[(i + 1) % g.outline.length]; return sum + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+    return { ...g, w, h, areaMm2 };
+  });
+}
+
+/**
+ * The one plate the Part List keeps: all the segments stacked (circumference × sum of heights), with their true area.
+ * It is for takeoff only and is never a cutting outline: 2D Nesting cuts the segments.
+ */
+export function elbowPlate(spec: ElbowSpec) {
+  const pieces = elbowPieces(spec);
+  if (!pieces.length) throw new Error("SHAPE_INVALID");
+  const round = (v: number) => Math.round(v * 1000) / 1000;
+  const a = round(Math.max(...pieces.map((p) => p.w))), b = round(pieces.reduce((s, p) => s + p.h, 0));
+  return { lengthMm: Math.max(a, b), widthMm: Math.min(a, b), netAreaM2: Math.round(pieces.reduce((s, p) => s + p.areaMm2, 0)) / 1e6 };
+}

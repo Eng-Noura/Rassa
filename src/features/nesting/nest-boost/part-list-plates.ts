@@ -3,6 +3,7 @@ import { nestKindOf, nestShapeOf, plainRectangleMm, plateBoxMm } from "@/feature
 import { addFileParts, addManualPart, parseDXF, type Counters, type Group, type Pt } from "./engine";
 import { UNIT_SCALE } from "./nest-helpers";
 import { partRev } from "../part-rev";
+import { elbowPieces, elbowPlate, type ElbowShape } from "@/lib/develop/elbow";
 import { derived } from "@/lib/geometry/exact-geometry";
 import { SketchSchema } from "@/lib/sketch/model";
 import { sketchProfile } from "@/lib/sketch/profile";
@@ -51,6 +52,21 @@ export async function collectPartListPlates(
       // a plate that was made FROM this nest is already in it
       if (part.nestKind === "2D" && part.nestPartId !== null) { skipped.push(`${label}: it came from this nest`); continue; }
       if (part.qty <= 0) { skipped.push(`${label}: qty is 0`); continue; }
+      // An elbow is one row; its segments are added when the person confirms them (never nested as its stacked rectangle)
+      const elbow = (part.geometry as { elbow?: ElbowShape } | null)?.elbow;
+      if (elbow) {
+        const spec = { ...elbow, thk: part.thicknessMm ?? 0 };
+        if (!elbowPieces(spec).length) { skipped.push(`${label}: the elbow sizes are not valid`); continue; }
+        const e = elbowPlate(spec);
+        const added = addManualPart([], { kind: "rect", w: e.lengthMm, h: e.widthMm }, { name: part.description, th: spec.thk, material: part.material ?? "", qty: part.qty }, cnt);
+        if ("error" in added) { skipped.push(`${label}: ${added.error}`); continue; }
+        const { shape: _box, ...row } = added.groups[0];
+        gs = [...gs, { ...row, area: e.netAreaM2 * 1e6, exact: true, partId: part.id, partRev: partRev(part), seg: { role: "parent", planId: `E${part.id}`, childIds: [], plan: { elbow: spec } } }];
+        seen.add(part.id);
+        ok++;
+        text += `${label}: ${part.qty} pcs, elbow → confirm its ${spec.gores} segments in the list\n`;
+        continue;
+      }
       // A curved plate (Arc) typed in the Part List has no DXF: its radius / width / angle give the real outline.
       const typed = !part.dxf?.valid ? nestShapeOf(part) : null;
       if (typed) {
