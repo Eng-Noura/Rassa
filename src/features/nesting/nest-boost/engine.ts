@@ -1,4 +1,5 @@
 // Nest Boost engine — DXF parsing, part separation and grid-based sheet nesting.
+import { tidyPack } from "./tidy";
 // Pure client-side code (uses Path2D / canvas), no server or database involved.
 
 export type Pt = [number, number];
@@ -2047,6 +2048,18 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       const lbl = material ? `${material} • ${th || "?"} mm` : `${th || "?"} mm`;
       o.onStatus(`${lbl} • iteration ${it} • sheets: ${baseSheets.length + done.length + (best ? best.sheets.length - seedIdx.length : 0)}`);
     }
+    // all-rectangle lots: an orderly layout replaces the searched one unless it would need more sheets
+    if (best && !seedIdx.length && !best.un.length && !o.shouldStop()) {
+      const tidy = tidyRectangles(S, sub, R);
+      if (tidy && tidy.length <= best.sheets.length) {
+        for (const x of tidy) {
+          x.th = th;
+          x.material = material;
+          if (lc.marks) { x.mg = S.mg; x.gp = S.gp; }
+        }
+        best = { ...best, sheets: tidy };
+      }
+    }
     if (best) {
       seedIdx.forEach((bi, j) => replaced.set(bi, best!.sheets[j]));
       done.push(...best.sheets.slice(seedIdx.length));
@@ -2057,6 +2070,31 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
   out.sheets.forEach((s) => delete s.grid);
   o.onProgress?.(1);
   return out;
+}
+
+/** Sheets packed in order when every part is a plain rectangle; null otherwise, or when the spacing check refuses it. */
+export function tidyRectangles(S: Settings, parts: Group[], rots: number[]): Sheet[] | null {
+  const rectangle = (g: Group) => !g.holes.length && !g.extra?.length && Math.abs(g.area - g.w * g.h) <= g.w * g.h * 0.001;
+  if (!parts.length || parts.length > 1500 || !parts.every(rectangle)) return null;
+  const keep = rots.some((r) => r % 180 === 0), quarter = rots.find((r) => r % 180 === 90);
+  // one spare cell per part is tried only if the exact size is refused by the grid
+  for (const spare of [0, 1]) {
+    const cells = (v: number) => Math.ceil((v + S.gp) / S.cell - 1e-6) + spare;
+    const sizes = parts.map((g) => ({ w: cells(g.w), h: cells(g.h), keep, turn: quarter !== undefined }));
+    const spots = tidyPack(sizes, S.GW, S.GH);
+    if (!spots) continue;
+    const sheets: Sheet[] = spots.map((list) => ({
+      items: list.map((p) => ({ g: parts[p.i], rot: p.turned ? quarter! : (rots.find((r) => r % 180 === 0) ?? 0), x: S.mg + p.col * S.cell, y: S.mg + p.row * S.cell })),
+      th: 0,
+      material: "",
+      // as in the searched sheets: the right-most grid column that is taken
+      used: Math.max(...list.map((p) => p.col + (p.turned ? sizes[p.i].h : sizes[p.i].w))),
+    }));
+    const clear = sheets.every((sh) => sh.items.every((it) => !isBad(startPick(sh, 0, it, [it.x, it.y]), S)));
+    sheets.forEach((sh) => delete sh.grid);
+    if (clear) return sheets;
+  }
+  return null;
 }
 
 // ----------------------------------------------------- manual editing (pick up)
