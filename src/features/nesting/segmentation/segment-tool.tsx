@@ -9,7 +9,7 @@ import { groupToRegion } from "./group-region";
 import { evaluateLayout, sheetBox, type Sheet } from "./layout";
 import type { Plan } from "./planner";
 import { regionPath } from "./preview-path";
-import { gridSheets, fewestSectors, neededCells, pieceId, radialLayout, roundCentre, sheetPlan, snapLines, snapSheet } from "./segment-grid";
+import { fewestSectors, neededCells, pieceId, radialLayout, roundCentre, sheetPlan, neighbours, overlapDepth, snapLines, snapSheet, weldPieces, weldSheets } from "./segment-grid";
 
 const PANEL = "rounded-lg border border-slate-700 bg-slate-900 p-3";
 const BTN = "rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700 disabled:opacity-40";
@@ -37,7 +37,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const [tab, setTab] = React.useState<"auto" | "manual">(saved?.length ? "manual" : "auto");
   const [stock, setStock] = React.useState({ length: String(Math.max(nest.W, nest.H) || 6000), width: String(Math.min(nest.W, nest.H) || 1500) });
   const sl = Math.max(0, Number(stock.length) || 0), sw = Math.max(0, Number(stock.width) || 0);
-  const [cells, setCells] = React.useState<{ columns: number; rows: number } | null>(null);
+  const [cells, setCells] = React.useState<ReturnType<typeof neededCells> | null>(null);
   const [history, setHistory] = React.useState<{ past: Sheet[][]; now: Sheet[]; future: Sheet[][] }>({ past: [], now: saved ?? [], future: [] });
   const [selected, setSelected] = React.useState("");
   const [pan, setPan] = React.useState(false);
@@ -49,15 +49,21 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const needed = sl && sw ? neededCells(part, sl, sw) : null;
   const grid = cells ?? needed;
   const tooMany = !!grid && grid.columns * grid.rows > 200;
-  const auto = React.useMemo(() => (grid && !tooMany ? gridSheets(part, grid.columns, grid.rows) : []), [part, grid?.columns, grid?.rows, tooMany]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [welds, setWelds] = React.useState({ distance: "0", gap: "0", overlap: "0" });
+  const weld = React.useMemo(() => ({ distance: Math.max(0, Number(welds.distance) || 0), gap: Math.max(0, Number(welds.gap) || 0), overlap: Math.max(0, Number(welds.overlap) || 0) }), [welds]);
+  const auto = React.useMemo(() => (grid && !tooMany ? weldSheets(part, grid, weld, cells ?? undefined) : { sheets: [], failed: false }), [part, grid?.length, grid?.width, cells, weld, tooMany]); // eslint-disable-line react-hooks/exhaustive-deps
   // round parts are cut from the centre; rectangles stay available as the other choice
   const centre = React.useMemo(() => roundCentre(part), [part]);
   const sectors = React.useMemo(() => (centre && sl && sw ? (fewestSectors(part, centre, sl - 2 * nest.mg, sw - 2 * nest.mg) ?? fewestSectors(part, centre, sl, sw)) : null), [part, centre, sl, sw, nest.mg]);
   const [method, setMethod] = React.useState<"radial" | "grid">("radial");
   const [count, setCount] = React.useState<number | null>(null);
   const radial = tab === "auto" && method === "radial" && !!centre && !!(count ?? sectors);
-  const sheets = tab === "auto" ? auto : history.now;
-  const result = React.useMemo(() => (radial ? radialLayout(part, centre!, count ?? sectors!) : evaluateLayout(part, sheets)), [part, sheets, radial, centre, count, sectors]);
+  const sheets = tab === "auto" ? auto.sheets : history.now;
+  const result = React.useMemo(() => {
+    if (radial) return radialLayout(part, centre!, count ?? sectors!);
+    const nominal = evaluateLayout(part, sheets);
+    return tab === "auto" ? { ...nominal, segments: weldPieces(part, sheets, weld, evaluateLayout) } : nominal;
+  }, [part, sheets, radial, centre, count, sectors, tab, weld]);
 
   const commit = (next: Sheet[]) => setHistory((h) => ({ past: [...h.past, h.now], now: next, future: [] }));
   const chosen = history.now.find((s) => s.id === selected);
@@ -73,7 +79,8 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const tooBig = result.segments.filter((s) => s.length > long + 0.5 || s.width > short + 0.5).length;
   const inMargin = result.segments.filter((s) => s.length > long - 2 * nest.mg + 0.5 || s.width > short - 2 * nest.mg + 0.5).length - tooBig;
   const uncovered = result.uncoveredMm2 > 100;
-  const ok = (radial || !tooMany) && result.segments.length > 0 && !result.overlaps.length && !uncovered && !tooBig;
+  const bad = (tab === "manual" ? result.overlaps : []).map((o) => ({ ...o, depth: overlapDepth(history.now.find((s) => s.id === o.a)!, history.now.find((s) => s.id === o.b)!) })).filter((o) => o.depth > weld.overlap + 0.5);
+  const ok = (radial || !tooMany) && result.segments.length > 0 && !bad.length && !uncovered && !tooBig;
 
   const size = Math.max(L, W);
   const vw = (L + size * 0.2) / view.zoom, vh = (W + size * 0.2) / view.zoom;
@@ -82,7 +89,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
   const at = (e: React.PointerEvent) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.current!.getScreenCTM()!.inverse());
   const round = (v: number, origin: number) => origin + Math.round((v - origin) / 10) * 10;
 
-  const linesFor = (id: string) => snapLines(part, history.now.filter((s) => s.id !== id));
+  const linesFor = (id: string) => snapLines(part, history.now.filter((s) => s.id !== id), weld.overlap);
   // the sheet being dragged, or else the selected one: what its edges are sitting on
   const active = tab === "manual" ? history.now.find((s) => s.id === (drag?.id || selected)) : undefined;
   const guides = active ? snapSheet(drag?.id === active.id ? { ...active, x: drag.x, y: drag.y } : active, linesFor(active.id), 0.5) : null;
@@ -149,6 +156,14 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
                   <Num label="Segments along width" value={grid?.rows ?? ""} onChange={(v) => grid && setCells({ ...grid, rows: Math.max(1, Math.round(Number(v)) || 1) })} />
                 </div>
               )}
+              {!radial && (
+                <div className="grid grid-cols-2 gap-2 border-t border-slate-700 pt-2">
+                  <p className="col-span-2 text-xs font-semibold">Weld settings (mm)</p>
+                  <div className="col-span-2"><Num label="Min distance between weld lines" value={welds.distance} onChange={(v) => setWelds({ ...welds, distance: v })} /></div>
+                  <Num label="Gap" value={welds.gap} onChange={(v) => setWelds({ ...welds, gap: v })} />
+                  <Num label="Overlap" value={welds.overlap} onChange={(v) => setWelds({ ...welds, overlap: v })} />
+                </div>
+              )}
               <button type="button" className={`${BTN} w-full`} onClick={() => { setCells(null); setCount(null); setMethod("radial"); }}>Auto - best</button>
             </div>
           ) : (
@@ -162,6 +177,10 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
                 <button type="button" className={BTN} disabled={!history.future.length} onClick={() => setHistory((h) => ({ past: [...h.past, h.now], now: h.future[0], future: h.future.slice(1) }))}>Redo</button>
               </div>
               <p className="text-xs text-slate-400">Drag a sheet to move it (it sticks to part, hole and sheet edges). Sheets may reach outside the part; only the overlap with the part counts.</p>
+              <Num label="Allowed overlap (mm)" value={welds.overlap} onChange={(v) => setWelds({ ...welds, overlap: v })} />
+              {chosen && neighbours(chosen, history.now.filter((s) => s.id !== chosen.id)).map((n) => (
+                <Num key={`${n.id}-${n.axis}`} label={`${chosen.id} ↔ ${n.id} (${n.axis === "x" ? "sideways" : "up/down"}): + overlap, − gap`} value={mm(n.value)} onChange={(v) => { if (v !== "" && Number.isFinite(Number(v))) commit(history.now.map((s) => (s.id === chosen.id ? { ...s, ...n.move(Number(v)) } : s))); }} />
+              ))}
               {chosen && (
                 <div className="grid grid-cols-2 gap-2">
                   {(["x", "y", "length", "width"] as const).map((k) => {
@@ -183,7 +202,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
               <button type="button" className={BTN} onClick={() => setView((v) => ({ ...v, zoom: v.zoom / 1.25 }))}>Zoom −</button>
               <button type="button" className={BTN} onClick={() => setView({ zoom: 1, dx: 0, dy: 0 })}>Fit View</button>
             </div>
-            <svg ref={svg} viewBox={viewBox} className={`h-[42vh] w-full touch-none select-none rounded-md bg-slate-950 ${pan ? "cursor-grab" : ""}`} onPointerDown={(e) => down(e)} onPointerMove={move} onPointerUp={up}>
+            <svg ref={svg} viewBox={viewBox} className={`h-[58vh] w-full touch-none select-none rounded-md bg-slate-950 ${pan ? "cursor-grab" : ""}`} onPointerDown={(e) => down(e)} onPointerMove={move} onPointerUp={up}>
               <defs>
                 <pattern id="seg-grid" width={size / 40} height={size / 40} patternUnits="userSpaceOnUse">
                   <path d={`M${size / 40} 0H0V${size / 40}`} fill="none" stroke="#1e293b" strokeWidth={font / 20} />
@@ -197,6 +216,18 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
               {tab === "manual" && history.now.map((s) => {
                 const b = sheetBox(drag?.id === s.id ? { ...s, x: drag.x, y: drag.y } : s);
                 return <rect key={s.id} x={b.x0} y={-b.y1} width={b.x1 - b.x0} height={b.y1 - b.y0} fill="transparent" className="cursor-move" stroke={s.id === selected ? "#fff" : "#f59e0b"} strokeDasharray={`${font / 2}`} strokeWidth={font / 8} onPointerDown={(e) => down(e, s)} />;
+              })}
+              {tab === "manual" && result.overlaps.map((o) => {
+                const one = history.now.find((s) => s.id === o.a), two = history.now.find((s) => s.id === o.b);
+                if (!one || !two) return null;
+                const a = sheetBox(one), b = sheetBox(two);
+                const l = Math.max(a.x0, b.x0), r = Math.min(a.x1, b.x1), lo = Math.max(a.y0, b.y0), hi = Math.min(a.y1, b.y1);
+                return (
+                  <g key={`${o.a}-${o.b}`} pointerEvents="none">
+                    <rect x={l} y={-hi} width={r - l} height={hi - lo} fill="#f59e0b" fillOpacity={0.35} />
+                    <text x={l + (r - l) / 4} y={-(lo + hi) / 2 + font / 3} fontSize={font} fill="#fde68a" textAnchor="middle">↔ {mm(overlapDepth(one, two))}</text>
+                  </g>
+                );
               })}
               {result.segments.map((s, i) => {
                 const [a, b, c, d] = loopBBox(s.region.outer);
@@ -238,11 +269,17 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
               <p>Covered Area <b className="text-green-400">{result.coveredPercent.toFixed(2)} %</b> ({m2(result.coveredMm2)} m²)</p>
               <p>Uncovered Area {(100 - result.coveredPercent).toFixed(2)} % ({m2(result.uncoveredMm2)} m²)</p>
               <p>Total Sheets Used {new Set(result.segments.map((s) => s.sheetId)).size}</p>
-              {result.overlaps.length > 0 && <p className="text-red-400">Sheets overlap: {result.overlaps.map((o) => `${o.a} & ${o.b}`).join(", ")}</p>}
+              {bad.length > 0 && (
+                <p className="text-red-400">
+                  {bad.map((o) => `${o.a} & ${o.b}: ${mm(o.depth)} mm`).join(", ")} overlap, more than allowed.{" "}
+                  <button type="button" className={BTN} onClick={() => setWelds({ ...welds, overlap: String(Math.ceil(Math.max(...bad.map((o) => o.depth)))) })}>Allow it</button>
+                </p>
+              )}
               {tooBig > 0 && <p className="text-red-400">{tooBig} segment(s) are larger than the sheet.</p>}
+              {tab === "auto" && !radial && auto.failed && <p className="text-amber-400">The weld lines cannot be kept that far apart on this part.</p>}
               {tooMany && <p className="text-red-400">More than 200 segments. Use a larger sheet.</p>}
               {inMargin > 0 && <p className="text-amber-400">{inMargin} segment(s) need the {nest.mg} mm edge margin set to 0 to be nested.</p>}
-              {ok && <p className="text-green-400">No Overlap Detected</p>}
+              {ok && <p className="text-green-400">{result.overlaps.length ? `Overlap within ${weld.overlap} mm` : "No Overlap Detected"}</p>}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" className={BTN} onClick={() => { if (tab === "auto") { setCells(null); setCount(null); setMethod("radial"); } else commit([]); setSelected(""); }}>Reset</button>
                 <button type="button" className={BTN} onClick={onClose}>Close</button>
@@ -259,7 +296,7 @@ function Tool({ group, nest, onClose, onApprove }: { group: Group; nest: NestCtx
 export function SegmentTool({ open, onOpenChange, group, nest, onApprove }: { open: boolean; onOpenChange: (open: boolean) => void; group: Group | null; nest: NestCtx; onApprove?: (group: Group, plan: Plan) => void }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[96vh] w-[calc(100vw-1rem)] max-w-[88rem] overflow-y-auto border-slate-700 bg-slate-950 p-3 text-slate-100 sm:max-w-[88rem]">
+      <DialogContent className="block h-[100dvh] max-h-[100dvh] w-screen max-w-none overflow-y-auto rounded-none border-0 bg-slate-950 p-3 text-slate-100 sm:max-w-none sm:rounded-none">
         {group && <Tool key={group.id} group={group} nest={nest} onClose={() => onOpenChange(false)} onApprove={onApprove ? (plan) => onApprove(group, plan) : undefined} />}
       </DialogContent>
     </Dialog>

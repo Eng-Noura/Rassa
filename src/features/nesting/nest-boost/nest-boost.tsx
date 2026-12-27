@@ -2,7 +2,7 @@
 import * as React from "react";
 import { useImportMode } from "../import-mode-dialog";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, Shapes, SlidersHorizontal, Trash2, TriangleAlert, Undo2, Upload } from "lucide-react";
+import { Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { useTakeoffProject } from "@/features/takeoff/project-context";
 import { Button } from "@/components/ui/button";
@@ -1523,46 +1523,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   label: "1 · Import parts",
                   content: (
                     <div>
-          <label
-            className="flex cursor-pointer flex-col items-center gap-1 rounded-lg border-2 border-dashed border-border p-5 text-center text-sm text-muted-foreground hover:bg-secondary"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              fileImport.handleFiles(Array.from(e.dataTransfer.files).filter((f) => /\.dxf$/i.test(f.name)));
-            }}
-          >
-            <Upload className="h-5 w-5" />
-            Drop DXF files here or click
-            <input
-              type="file"
-              accept=".dxf"
-              multiple
-              hidden
-              onChange={(e) => {
-                const fs = Array.from(e.target.files ?? []);
-                e.target.value = ""; // allow re-importing the same file after a reset
-                fileImport.handleFiles(fs);
-              }}
-            />
-          </label>
-          <p className="mb-1.5 mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Other ways to add parts</p>
           <div className="space-y-3">
-            <label className={`${importRowCls("blue")} cursor-pointer`} title="Load a nest DXF exported from here: the parts go into the list and the sheets are rebuilt as drawn">
-              <ImportRowBody tone="blue" icon={<Layers className="h-5 w-5" />} title="Import nest DXF" hint="A nest exported from here: sheets + parts" />
-              <input
-                type="file"
-                accept=".dxf"
-                hidden
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = "";
-                  if (f) void fileImport.handleNestFile(f);
-                }}
-              />
-            </label>
-            <button type="button" className={importRowCls("teal")} onClick={() => manual.setManualOpen(true)} title="Type a part in: rectangle, triangle, trapezoid, circle, a flattened cone / cylinder / cylinder part or an arc strip">
-              <ImportRowBody tone="teal" icon={<Shapes className="h-5 w-5" />} title="Add part by dimensions" hint="Type a rectangle, triangle, trapezoid, circle, cone, cylinder, cylinder part or arc" />
-            </button>
             <button
               type="button"
               className={importRowCls("violet")}
@@ -1577,14 +1538,6 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                 hint={projectId ? "Every plate of the selected project" : "Select a project above to enable this"}
               />
             </button>
-          </div>
-          <div className="mt-4 border-t border-border pt-3">
-            <Field label="Drawing units (manual uploads only)">
-              <select className={selectCls} value={units} onChange={(e) => setUnits(e.target.value)}>
-                <option value="1">mm</option>
-                <option value="25.4">inch</option>
-              </select>
-            </Field>
           </div>
           <p className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{msg}</p>
                     </div>
@@ -1698,15 +1651,14 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                     <Button onClick={() => runMain()} disabled={running}><Layers /> Optimize nest</Button>
                   ) : (
                     <>
-                      <Button onClick={() => setRailTab("import")}><Upload /> Import DXF</Button>
-                      <Button variant="outline" onClick={() => manual.setManualOpen(true)}><Shapes /> Add part by dimensions</Button>
+                      <Button onClick={() => importFromProject()} disabled={!projectId || importing}><FolderInput /> Import plates from Part List</Button>
                     </>
                   )
                 }
               >
                 {groups.length
                   ? "Press Optimize nest — or press a part in the table (“Left / place by hand”) and drop it on a sheet to nest it by hand."
-                  : "Import DXF files, add a part by its dimensions or take the plates of a project. Then press Optimize nest — or nest the parts by hand."}
+                  : "Add your parts in the Part List, then import the plates here. Then press Optimize nest — or nest the parts by hand."}
               </EmptyPanel>
             ) : (
               result.sheets.map((sh, i) => {
@@ -1970,9 +1922,6 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               )}
             </h3>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => manual.setManualOpen(true)} title="Type a part in: rectangle, triangle, trapezoid, circle, a flattened cone / cylinder / cylinder part or an arc strip">
-                <Shapes /> Add part by dimensions
-              </Button>
               <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground" title="On: changing the length also changes the width (and the other way round) so the shape and its holes keep their proportions. Off: only the one you type changes.">
                 <Checkbox checked={keepRatio} onCheckedChange={(v) => setKeepRatio(v === true)} />
                 Keep proportions

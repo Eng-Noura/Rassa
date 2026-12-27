@@ -20,6 +20,7 @@ import { PART_LIST_FILE_ACCEPT, partListFileKind } from "./part-list-file";
 import { EXCEL_TEMPLATE_URL } from "./excel-import-dialog";
 import { AddPartDialog } from "./add-part-dialog";
 import { DxfImportDialog } from "./dxf-import-dialog";
+import { ElbowDialog } from "./elbow-dialog";
 import { CsvImportDialog } from "./csv-import-dialog";
 import { ExcelImportDialog } from "./excel-import-dialog";
 import { GroupSelectedDialog, type GroupKind } from "./group-selected-dialog";
@@ -119,7 +120,7 @@ export function PartsGrid({
   const [groupOpen, setGroupOpen] = React.useState(false);
   const openGroup = (k: GroupKind) => { setGroupKind(k); setGroupOpen(true); };
   const [form, setForm] = React.useState<{ open: boolean; editing: TakeoffPartRow | null; drawingId: string }>({ open: false, editing: null, drawingId: "" });
-  const [importOpen, setImportOpen] = React.useState<"dxf" | "csv" | "excel" | null>(null);
+  const [importOpen, setImportOpen] = React.useState<"dxf" | "csv" | "excel" | "elbow" | null>(null);
   // "Part List — Excel or CSV": one file picker, the file type decides which reader opens
   const partListInput = React.useRef<HTMLInputElement | null>(null);
   const downloadCsvTemplate = () => {
@@ -418,6 +419,7 @@ export function PartsGrid({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[18rem]">
                     <DropdownMenuItem onSelect={() => setImportOpen("dxf")}><FileUp className="h-3.5 w-3.5" /> DXF files — plates (2D Nesting)</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setImportOpen("elbow")}><FileUp className="h-3.5 w-3.5" /> Round elbow — segment templates</DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => partListInput.current?.click()}>
                       <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -539,6 +541,7 @@ export function PartsGrid({
           <input ref={partListInput} type="file" accept={PART_LIST_FILE_ACCEPT} className="hidden"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) takePartListFile(f); e.target.value = ""; }} />
           <DxfImportDialog open={importOpen === "dxf"} onOpenChange={(v) => !v && setImportOpen(null)} onImported={onChanged} prepareImport={prepareImport} />
+          <ElbowDialog open={importOpen === "elbow"} onOpenChange={(v) => !v && setImportOpen(null)} onImported={onChanged} prepareImport={prepareImport} />
           <CsvImportDialog open={importOpen === "csv"} onOpenChange={(v) => !v && setImportOpen(null)} onImported={onChanged} prepareImport={prepareImport} initialFile={pendingFile} onInitialFileTaken={() => setPendingFile(null)} />
           <ExcelImportDialog
             open={importOpen === "excel"}

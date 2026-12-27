@@ -11,16 +11,25 @@ import type { evaluateLayout } from "./layout";
 /** Fewest columns × rows of the sheet (either way round) that cover the part. */
 export function neededCells(part: Region, length: number, width: number) {
   const [x0, y0, x1, y1] = loopBBox(part.outer);
-  const need = (l: number, w: number) => ({ columns: Math.max(1, Math.ceil((x1 - x0) / l - 1e-9)), rows: Math.max(1, Math.ceil((y1 - y0) / w - 1e-9)) });
+  const need = (l: number, w: number) => ({ length: l, width: w, columns: Math.max(1, Math.ceil((x1 - x0) / l - 1e-9)), rows: Math.max(1, Math.ceil((y1 - y0) / w - 1e-9)) });
   const a = need(length, width), b = need(width, length);
   return b.columns * b.rows < a.columns * a.rows ? b : a;
 }
 
-export function gridSheets(part: Region, columns: number, rows: number): Sheet[] {
+/**
+ * Whole sheets from the top left, with what is left over in the last column and the bottom row. A count other than the
+ * one the sheet needs splits that direction into equal pieces instead.
+ */
+export function gridSheets(part: Region, columns: number, rows: number, sheet: { length: number; width: number }): Sheet[] {
   const [x0, y0, x1, y1] = loopBBox(part.outer);
-  const length = (x1 - x0) / columns, width = (y1 - y0) / rows;
+  const cuts = (total: number, count: number, full: number) => {
+    const step = count === Math.max(1, Math.ceil(total / full - 1e-9)) ? full : total / count;
+    return Array.from({ length: count }, (_, i) => ({ from: i * step, size: Math.min(step, total - i * step) }));
+  };
   // top row first, so that the numbering reads like the drawing
-  return Array.from({ length: columns * rows }, (_, i) => ({ id: `S${i + 1}`, x: x0 + (i % columns) * length, y: y0 + (rows - 1 - Math.floor(i / columns)) * width, length, width }));
+  return cuts(y1 - y0, rows, sheet.width).flatMap((r, row) =>
+    cuts(x1 - x0, columns, sheet.length).map((c, col) => ({ id: `S${row * columns + col + 1}`, x: x0 + c.from, y: y1 - r.from - r.size, length: c.size, width: r.size })),
+  );
 }
 
 export const pieceId = (i: number) => `S${String(i + 1).padStart(2, "0")}`;
@@ -33,7 +42,7 @@ export function sheetPlan(result: ReturnType<typeof evaluateLayout>, sheets: She
 export interface SnapLine { at: number; label: string }
 
 /** The lines a sheet edge can stick to: the part's edges and middle, its holes' edges and the other sheets' edges. */
-export function snapLines(part: Region, others: readonly Sheet[]) {
+export function snapLines(part: Region, others: readonly Sheet[], overlap = 0) {
   const x: SnapLine[] = [], y: SnapLine[] = [];
   const box = ([x0, y0, x1, y1]: number[], name: string) => {
     x.push({ at: x0, label: `${name} start` }, { at: x1, label: `${name} end` });
@@ -44,7 +53,14 @@ export function snapLines(part: Region, others: readonly Sheet[]) {
   x.push({ at: (outer[0] + outer[2]) / 2, label: "Part middle" });
   y.push({ at: (outer[1] + outer[3]) / 2, label: "Part middle" });
   part.holes.forEach((h, i) => box(loopBBox(h), `Hole ${i + 1}`));
-  for (const s of others) { const b = sheetBox(s); box([b.x0, b.y0, b.x1, b.y1], s.id); }
+  for (const s of others) {
+    const b = sheetBox(s);
+    box([b.x0, b.y0, b.x1, b.y1], s.id);
+    if (overlap > 0) {
+      x.push({ at: b.x0 + overlap, label: `${s.id} overlap` }, { at: b.x1 - overlap, label: `${s.id} overlap` });
+      y.push({ at: b.y0 + overlap, label: `${s.id} overlap` }, { at: b.y1 - overlap, label: `${s.id} overlap` });
+    }
+  }
   return { x, y };
 }
 
@@ -105,4 +121,90 @@ export function fewestSectors(part: Region, centre: [number, number], length: nu
   const long = Math.max(length, width), short = Math.min(length, width);
   for (let n = 2; n <= 72; n++) if (radialLayout(part, centre, n).segments.every((s) => s.length <= long + 0.5 && s.width <= short + 0.5)) return n;
   return null;
+}
+
+export interface Weld { distance: number; gap: number; overlap: number }
+
+// covering sizes along one direction; a piece after a seam leaves room for the overlap (less the gap) it also carries
+function run(total: number, full: number, first: number, extra: number, distance: number) {
+  const sizes = [Math.min(first, total)];
+  for (let left = total - sizes[0]; left > 1e-6; left -= sizes[sizes.length - 1]) sizes.push(Math.min(full - extra, left));
+  const n = sizes.length, short = distance - sizes[n - 1];
+  if (n > 1 && short > 0) { sizes[n - 2] -= short; sizes[n - 1] = distance; }
+  return sizes;
+}
+
+const joints = (sizes: number[]) => sizes.slice(0, -1).map((_, i) => sizes.slice(0, i + 1).reduce((a, b) => a + b, 0));
+
+/**
+ * Whole sheets first, with the cross seams of neighbouring rows at least `distance` apart and no piece narrower than
+ * that. `counts` (typed by the user) splits into equal pieces instead. `failed`: the seams could not be kept apart.
+ */
+export function weldSheets(part: Region, sheet: { length: number; width: number }, weld: Weld, counts?: { columns: number; rows: number }) {
+  const [x0, y0, x1, y1] = loopBBox(part.outer);
+  const L = x1 - x0, W = y1 - y0, extra = weld.overlap - weld.gap;
+  if (sheet.length - extra <= 0 || sheet.width - extra <= 0) return { sheets: [] as Sheet[], failed: false };
+  const equal = (total: number, n: number) => Array.from({ length: n }, () => total / n);
+  const heights = counts ? equal(W, counts.rows) : run(W, sheet.width, sheet.width, extra, weld.distance);
+  const base = counts ? equal(L, counts.columns) : run(L, sheet.length, sheet.length, extra, weld.distance);
+
+  let shifted = base, failed = false;
+  if (!counts && weld.distance > 0 && heights.length > 1 && base.length > 1) {
+    const taken = joints(base);
+    let best: number[] | null = null;
+    for (let first = sheet.length; first >= Math.max(weld.distance, 1); first -= 10) {
+      const sizes = run(L, sheet.length, first, extra, weld.distance);
+      if (sizes.every((v) => v >= weld.distance - 0.5) && joints(sizes).every((j) => taken.every((t) => Math.abs(j - t) >= weld.distance - 0.5)) && (!best || sizes.length < best.length)) best = sizes;
+    }
+    if (best) shifted = best;
+    else failed = true;
+  }
+
+  const sheets: Sheet[] = [];
+  let top = y1;
+  heights.forEach((width, row) => {
+    let x = x0;
+    for (const length of row % 2 ? shifted : base) {
+      sheets.push({ id: `S${sheets.length + 1}`, x, y: top - width, length, width });
+      x += length;
+    }
+    top -= width;
+  });
+  return { sheets, failed };
+}
+
+/** The pieces as they are cut: each reaches back over the seam on its left and above by the overlap, less the gap. */
+export function weldPieces(part: Region, sheets: Sheet[], weld: Weld, layout: typeof evaluateLayout) {
+  const [x0, , , y1] = loopBBox(part.outer);
+  const extra = weld.overlap - weld.gap;
+  return sheets.flatMap((s) => {
+    const left = s.x > x0 + 0.5 ? extra : 0, up = s.y + s.width < y1 - 0.5 ? extra : 0;
+    return layout(part, [{ ...s, x: s.x - left, length: s.length + left, width: s.width + up }]).segments;
+  });
+}
+
+/**
+ * The dimensions between `sheet` and each neighbour: positive is an overlap, negative a gap. `move` gives the sheet's
+ * new position for a typed value.
+ */
+export function neighbours(sheet: Sheet, others: readonly Sheet[]) {
+  const a = sheetBox(sheet);
+  return others.flatMap((other) => {
+    const b = sheetBox(other);
+    return (["x", "y"] as const).flatMap((axis) => {
+      const [a0, a1, b0, b1] = axis === "x" ? [a.x0, a.x1, b.x0, b.x1] : [a.y0, a.y1, b.y0, b.y1];
+      const across = axis === "x" ? Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) : Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+      const after = a0 + a1 >= b0 + b1;
+      const value = after ? b1 - a0 : a1 - b0;
+      if (across <= 0 || Math.abs(value) > Math.min(a1 - a0, b1 - b0) / 2) return [];
+      const move = (next: number) => ({ [axis]: after ? b1 - next : b0 + next - (a1 - a0) });
+      return [{ id: other.id, axis, value, move }];
+    });
+  });
+}
+
+/** How deep two sheets ride over each other: the smaller side of their intersection, 0 when they only touch. */
+export function overlapDepth(one: Sheet, two: Sheet) {
+  const a = sheetBox(one), b = sheetBox(two);
+  return Math.max(0, Math.min(Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)));
 }

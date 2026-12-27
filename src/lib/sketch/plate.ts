@@ -17,7 +17,7 @@ function drawnCircle(shape: Shape) {
   const d = shape.extentXMm;
   const hole = inner ? Math.round(inner.r * 2000) / 1000 : 0;
   const exactM2 = (Math.PI * (d * d - hole * hole)) / 4 / 1e6;
-  if (Math.abs(exactM2 - shape.areaM2) > exactM2 * 0.001) return null;
+  if (Math.abs(exactM2 - shape.areaM2) > exactM2 * 0.005) return null;
   return { kind: "circle" as const, d, ...(hole ? { hole } : {}) };
 }
 
