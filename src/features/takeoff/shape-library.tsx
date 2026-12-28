@@ -8,6 +8,8 @@ import { LIBRARY, libraryShapes, type LibraryKey } from "./shape-catalog";
 import { BASIC, LINEAR, SHEET_METAL, type MenuItem, type OneD } from "./shape-menu";
 import { thumbMesh, type Thumb } from "./shape-3d";
 import { ShapeView3D } from "./shape-view-3d";
+import { PROFILE_FAMILIES, sectionMesh } from "./section-mesh";
+import type { SectionDef } from "@/server/calc/steel-sections";
 import type { Stored } from "./shape-menu";
 
 const card = "relative flex min-h-[5.5rem] flex-col items-center justify-center gap-1 rounded-lg border bg-card p-1.5 text-center text-xs font-medium leading-tight outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default";
@@ -15,9 +17,13 @@ const on = "border-primary bg-primary/10 text-primary", off = "border-border hov
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-muted disabled:cursor-default disabled:text-muted-foreground/60 disabled:hover:bg-transparent";
 const Soon = () => <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal text-muted-foreground">Soon</span>;
 
-export function ShapeLibrary({ selected, icons, onPick, onOpen1d, onDraw, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
+export function ShapeLibrary({ selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
   selected: string;
   icons: Record<LibraryKey, React.ReactNode>;
+  /** the steel section library, the profile now typed, and what to do when a size is pressed */
+  sections: SectionDef[];
+  profile: string;
+  onSection: (name: string) => void;
   onPick: (shape: LibraryKey) => void;
   /** opens a cut-to-length (1D) form; left out where the part cannot change its kind */
   onOpen1d?: (kind: OneD) => void;
@@ -33,6 +39,13 @@ export function ShapeLibrary({ selected, icons, onPick, onOpen1d, onDraw, hide, 
   const [category, setCategory] = React.useState("basic");
   const [query, setQuery] = React.useState("");
   const searching = query.trim() !== "";
+  // Profiles: first the families, then the sizes of one
+  const [family, setFamily] = React.useState<string | null>(null);
+  const profiles = category === "profile" && !!onOpen1d;
+
+  const sizes = !profiles ? [] : sections.filter((s) =>
+    searching ? s.name.toLowerCase().replace(/\s+/g, "").includes(query.toLowerCase().replace(/\s+/g, "")) : s.family === family,
+  ).slice(0, 200);
 
   const shapeCard = (key: LibraryKey) => {
     if (key === hide) return null;
@@ -78,7 +91,7 @@ export function ShapeLibrary({ selected, icons, onPick, onOpen1d, onDraw, hide, 
         <p className={heading}>Categories</p>
         {nav("basic", "Basic Shapes", <Shapes className="h-4 w-4" />)}
         {LINEAR.map((i) => (
-          <button key={i.id} type="button" disabled={!onOpen1d} onClick={() => onOpen1d?.(i.open!)} className={row}>
+          <button key={i.id} type="button" disabled={!onOpen1d} aria-pressed={i.id === "profile" ? profiles && !searching : undefined} onClick={() => { setCategory(i.id === "profile" ? "profile" : "basic"); setFamily(null); setQuery(""); onOpen1d?.(i.open!); }} className={cn(row, i.id === "profile" && profiles && !searching && "bg-primary/10 text-primary")}>
             <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
           </button>
         ))}
@@ -96,9 +109,43 @@ export function ShapeLibrary({ selected, icons, onPick, onOpen1d, onDraw, hide, 
       <div className="min-h-0 overflow-y-auto pr-1">
         <div className="relative mb-2">
           <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search shapes..." aria-label="Search shapes" />
+          <Input className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={profiles ? "Search profiles, e.g. IPE 200" : "Search shapes..."} aria-label={profiles ? "Search profiles" : "Search shapes"} />
         </div>
-        {searching ? (
+        {profiles ? (
+          searching || family ? (
+            <>
+              <div className="mb-1.5 mt-1 flex items-center gap-2">
+                {!searching && <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setFamily(null)}>← All profiles</button>}
+                <p className="text-sm font-semibold">{searching ? "Matching sizes" : PROFILE_FAMILIES.find((f) => f.id === family)?.label}</p>
+              </div>
+              <div className={grid}>
+                {sizes.map((s) => (
+                  <button key={s.name} type="button" aria-pressed={profile === s.name} onClick={() => onSection(s.name)} className={cn(card, "min-h-12", profile === s.name ? on : off)}>
+                    {s.name}
+                    <span className="text-[10px] font-normal text-muted-foreground">{s.weightPerMeter} kg/m</span>
+                  </button>
+                ))}
+              </div>
+              {!sizes.length && <p className="text-xs text-muted-foreground">No size matches. Type the profile and its weight in the form.</p>}
+            </>
+          ) : (
+            <>
+              <p className={heading}>Profiles</p>
+              <div className={grid}>
+                {PROFILE_FAMILIES.map((f) => {
+                  const n = sections.filter((s) => s.family === f.id).length;
+                  return n === 0 ? null : (
+                    <button key={f.id} type="button" onClick={() => setFamily(f.id)} className={cn(card, "h-28", off)}>
+                      <ShapeView3D faces={sectionMesh(f.id)} label="" className="h-16 w-full" />
+                      {f.label}
+                      <span className="text-[10px] font-normal text-muted-foreground">{n} sizes</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )
+        ) : searching ? (
           <>
             <div className={grid}>{libraryShapes("basic", query).map((s) => shapeCard(s.shape))}</div>
             {!libraryShapes("basic", query).length && <p className="text-xs text-muted-foreground">No shape matches “{query.trim()}”. Use Manual Drawing for other outlines.</p>}

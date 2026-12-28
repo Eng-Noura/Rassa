@@ -29,6 +29,8 @@ import { formFromShape } from "./shape-form";
 import type { LibraryKey } from "./shape-catalog";
 import { elbowPieces, elbowPlate, elbowProblem, type ElbowShape } from "@/lib/develop/elbow";
 import { CONE_MAX_ALONG, CONE_MAX_AROUND, conePieces, coneSplitProblem, isSplit, type ConeSpec } from "@/lib/develop/cone";
+import { ShapeView3D } from "./shape-view-3d";
+import { sectionMesh } from "./section-mesh";
 import { DevelopmentPanel, type Pattern } from "./development-panel";
 import { GRADES, MATERIALS, splitMaterial } from "./material-grade";
 import { bend, loft, ring, tube, type Face, cutCone } from "./shape-3d";
@@ -634,7 +636,8 @@ export function AddPartDialog({
             This plate has its own area formula (shown below), so it is kept as it is. Pick a shape to work its area out from sizes instead.
           </p>
         )}
-        {tab === "1D" && (
+        {/* with the library on the left, Profiles / Pipes there already choose between the two */}
+        {tab === "1D" && baseTab !== "2D" && (
           <div className="grid grid-cols-2 gap-2">
             <Button type="button" variant={f.kind1d === "HOT_ROLLED" ? "default" : "outline"} onClick={() => set("kind1d", "HOT_ROLLED")}>Hot rolled section</Button>
             <Button type="button" variant={f.kind1d === "PIPE" ? "default" : "outline"} onClick={() => set("kind1d", "PIPE")}>Pipe</Button>
@@ -653,6 +656,7 @@ export function AddPartDialog({
               <ShapeLibrary
                 selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing && !elbowOn ? "Elbow" : undefined}
                 onPick={pickShape} onOpen1d={editing ? undefined : openOneD}
+                sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
                 favorites={favorites} recent={recent} templates={editing ? [] : templates}
                 onStar={(k) => setFavorites((l) => (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]))}
@@ -661,6 +665,11 @@ export function AddPartDialog({
             </div>
           )}
           <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1")}>
+            {tab === "1D" && baseTab === "2D" && (f.kind1d === "PIPE" || sections.find(f.profile)) && (
+              <div className="rounded-lg border border-border bg-secondary/40">
+                <ShapeView3D faces={sectionMesh(f.kind1d === "PIPE" ? "CHS" : sections.find(f.profile)!.family)} spin label="3D preview of the section, drag to turn" className="h-48 w-full p-3" />
+              </div>
+            )}
             {tab === "2D" && (
               <DevelopmentPanel
                 patterns={patterns} empty={emptyNote} mesh={mesh} lines={cuts}
