@@ -14,8 +14,6 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // generated backup of src/, not part of the app
     "restore-src.cjs",
-    // generated WebAssembly glue (tools/sparrow-wasm)
-    "public/nest/sparrow/nw.js",
   ]),
 ]);
 

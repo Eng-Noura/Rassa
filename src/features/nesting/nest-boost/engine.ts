@@ -1,7 +1,7 @@
 // Nest Boost engine — DXF parsing, part separation and grid-based sheet nesting.
 import { developMiter, type MiterShape } from "@/lib/develop/miter";
 import { tidyPack } from "./tidy";
-import { UNIT, boxesClear, cellSpan, isRect, partsClear, type Box } from "./exact-rect";
+import { UNIT, boxesClear, cellSpan, isRect, type Box } from "./exact-rect";
 // Pure client-side code (uses Path2D / canvas), no server or database involved.
 
 export type Pt = [number, number];
@@ -2339,29 +2339,12 @@ const boxAt = (it: Item, x: number, y: number): Box => {
   return [x, y, x + b.w, y + b.h];
 };
 
-/** Not on a grid point: placed by its real outline (strong optimise), not by the cell search. */
-const offGrid = (S: Settings, x: number, y: number) => [x, y].some((v) => Math.abs((v - S.x0) / S.cell - Math.round((v - S.x0) / S.cell)) > 1e-6);
-
-/** The same cells grown by one in every direction. */
-function widen(cs: Cells): Cells {
-  const rows = Array.from({ length: cs.rows.length + 2 }, (_, k) => {
-    const runs: number[] = [];
-    for (const r of [k - 2, k - 1, k]) {
-      const row = cs.rows[r];
-      if (row) for (let i = 0; i < row.length; i += 2) runs.push(row[i]!, row[i + 1]! + 2);
-    }
-    return Int32Array.from(runs);
-  });
-  return { pad: cs.pad, minC: cs.minC, maxC: cs.maxC + 2, minR: cs.minR, maxR: cs.maxR + 2, rows };
-}
-
 /** The cells a part takes at (x, y). A rectangle need not sit on the grid, so its cells follow from where it really is. */
 function footprint(S: Settings, it: Item, x: number, y: number): { cs: Cells; ax: number; ay: number } {
   if (!isRect(it.g, it.rot)) {
     const cs = cellsOf(S, it.g, it.rot);
     const [ax, ay] = cellOrigin(S, cs, x, y);
-    // a part placed between grid points (strong optimise) keeps one cell more all round, so nothing added later comes too close
-    return offGrid(S, x, y) ? { cs: widen(cs), ax: ax - 1, ay: ay - 1 } : { cs, ax, ay };
+    return { cs, ax, ay };
   }
   // Used against other shapes only (two rectangles are measured directly). Their cells are drawn on a canvas, which
   // can miss a sliver of a cell, so the rectangle keeps a little extra.
@@ -2379,8 +2362,8 @@ function gridBad(S: Settings, sh: Sheet, it: Item, x: number, y: number, oth: Ot
   const GW = Math.floor((W - 2 * S.mg + S.gp) / S.cell);
   const GH = Math.floor((H - 2 * S.mg + S.gp) / S.cell);
   // a solo sheet has no margin / spacing grid: its bounds are checked on the bounding box (isBad / groupBad)
-  // a rectangle, or a part off the grid, is held to the edge margin by its real bounding box alone (isBad / groupBad)
-  if (!sh.solo && !rect && !offGrid(S, x, y) && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
+  // a rectangle is held to the edge margin by its bounding box alone (isBad / groupBad)
+  if (!sh.solo && !rect && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
   const reach = S.gp + 2 * S.cell;
   const b0 = bbox(sides(it).o);
   const b: BBox = [b0[0] + x - it.x, b0[1] + y - it.y, b0[2] + x - it.x, b0[3] + y - it.y];
@@ -2392,8 +2375,7 @@ function gridBad(S: Settings, sh: Sheet, it: Item, x: number, y: number, oth: Ot
       continue;
     }
     const { cs: oc, ax: bx, ay: by } = footprint(S, o.it, o.it.x, o.it.y);
-    // cells are the quick test; where they touch, the real outlines decide
-    if (cellsHit(cs, ax, ay, oc, bx, by) && !partsClear(sides({ ...it, x, y }), sides(o.it), S.gp)) return true;
+    if (cellsHit(cs, ax, ay, oc, bx, by)) return true;
   }
   return false;
 }

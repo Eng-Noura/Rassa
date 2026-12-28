@@ -12,57 +12,25 @@ import type { GroupingsData } from "@/server/services/part-grouping.service";
 import { parseExcelParts, previewWeightKg, setsForAssembly, type ExcelRow } from "./parts-excel";
 import { readExcelSheets } from "./parts-excel-reader";
 import { useTakeoffProject } from "./project-context";
-import { rowSourceKeys } from "./import-resume";
 import { describeSend, sendImportedToNesting, type ImportedPart } from "./send-imported-to-nesting";
 
 export const EXCEL_TEMPLATE_URL = "/templates/Rassa_Part_List_Template.xlsx";
 
 interface Row extends ExcelRow {
   key: string;
-  sourceKey: string;
-  /** the saved part, once there is one */
-  partId?: string;
   status: "idle" | "importing" | "done" | "error";
   error?: string;
 }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-async function post(url: string, body: unknown): Promise<{ ok: boolean; data: Record<string, unknown> | null; error?: string; offline?: boolean }> {
+async function post(url: string, body: unknown): Promise<{ ok: boolean; data: Record<string, unknown> | null; error?: string }> {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
-  if (!res) return { ok: false, data: null, error: "Network error", offline: true };
+  if (!res) return { ok: false, data: null, error: "Network error" };
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (res.ok) return { ok: true, data };
   const err = typeof data?.error === "string" ? data.error : "Could not save this row";
-  return { ok: false, data, error: err, offline: res.status >= 502 && res.status <= 504 };
-}
-
-/** Tries again after a short drop. Only for requests that are safe to repeat. */
-async function postRetry(url: string, body: unknown) {
-  let res = await post(url, body);
-  for (const wait of [1000, 4000]) {
-    if (!res.offline) break;
-    await new Promise((r) => setTimeout(r, wait));
-    res = await post(url, body);
-  }
-  return res;
-}
-
-interface Batch {
-  batchId: string;
-  parts: { id: string; sourceKey: string | null }[];
-  assemblies: { id: string; code: string; qty: number }[];
-  scopes: { id: string; description: string }[];
-  workOrders: { id: string; code: string; name: string }[];
-}
-
-/** The rows the server already has are marked done. */
-function markSaved(rows: Row[], batch: Batch): Row[] {
-  const have = new Map(batch.parts.map((p) => [p.sourceKey, p.id]));
-  return rows.map((r) => {
-    const partId = have.get(r.sourceKey);
-    return partId ? { ...r, partId, status: "done" as const, error: undefined } : { ...r, partId: undefined, status: r.status === "done" ? ("idle" as const) : r.status };
-  });
+  return { ok: false, data, error: err };
 }
 
 export function ExcelImportDialog({
@@ -90,10 +58,8 @@ export function ExcelImportDialog({
   const [reading, setReading] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
-  /** some rows of this file were saved by an earlier, unfinished try */
-  const [resumable, setResumable] = React.useState(false);
 
-  const reset = () => { setRows([]); setWarnings([]); setFileName(""); setResumable(false); };
+  const reset = () => { setRows([]); setWarnings([]); setFileName(""); };
   const close = (v: boolean) => { if (busy) return; if (!v) reset(); onOpenChange(v); };
 
   const patch = (key: string, p: Partial<Row>) => setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...p } : r)));
@@ -109,13 +75,7 @@ export function ExcelImportDialog({
     setReading(true);
     try {
       const res = parseExcelParts(await readExcelSheets(await file.arrayBuffer()), (p) => sections.find(p));
-      const keys = rowSourceKeys(res.rows);
-      let next: Row[] = res.rows.map((r, i) => ({ ...r, key: `x${i}`, sourceKey: keys[i]!, status: "idle" as const }));
-      // what did an earlier try already save? (if this fails now, Import asks again before saving anything)
-      const known = await post("/api/takeoff/import-batches", { projectId, fileName: file.name });
-      if (known.ok) next = markSaved(next, known.data as unknown as Batch);
-      setResumable(next.some((r) => r.status === "done"));
-      setRows(next);
+      setRows(res.rows.map((r, i) => ({ ...r, key: `x${i}`, status: "idle" as const })));
       setWarnings(res.warnings);
       setFileName(file.name);
     } catch {
@@ -139,65 +99,44 @@ export function ExcelImportDialog({
   const problems = rows.filter((r) => r.problem && r.status !== "done").length;
 
   async function runImport() {
+    const plan = await prepareImport(scope);
+    if (!plan) return;
     setBusy(true);
-    const known = await postRetry("/api/takeoff/import-batches", { projectId, fileName });
-    if (!known.ok) { setBusy(false); toast.error(known.error ?? "Could not start the import"); return; }
-    const batch = known.data as unknown as Batch;
-    const marked = markSaved(rows, batch);
-    setRows(marked);
-    const before = marked.filter((r) => r.status === "done");
-    const todo = marked.filter((r) => r.status !== "done" && !r.problem && inScope(scope, r.kind));
-    const plan = todo.length ? await prepareImport(scope, { resume: before.length > 0 }) : null;
-    if (todo.length && !plan) { setBusy(false); return; }
-    let ok = 0, failed = 0, offline = false;
+    let ok = 0, failed = 0;
     const asmId = new Map<string, string>();
     const savedIds: { scope: Map<string, string[]>; workOrder: Map<string, string[]> } = { scope: new Map(), workOrder: new Map() };
-    const saved: ImportedPart[] = []; // goes on to the groupings and the 2D / 1D nests below
-    const keep = (r: Row, id: string) => {
-      const body = r.body!;
-      saved.push({ id, description: r.description, partType: body.partType, geometry: body.geometry, areaFormula: body.areaFormula });
-      if (r.scope) savedIds.scope.set(r.scope, [...(savedIds.scope.get(r.scope) ?? []), id]);
-      if (r.workOrder) savedIds.workOrder.set(r.workOrder, [...(savedIds.workOrder.get(r.workOrder) ?? []), id]);
-    };
-    // parts of an earlier try still need their scope / work order and nest
-    for (const r of before) if (r.body) keep(r, r.partId!);
+    const saved: ImportedPart[] = []; // what was just created: it goes on to the 2D / 1D nests below
 
     // 1) the assemblies the sheet names (an existing one is kept as it is)
-    for (const code of new Set(todo.filter((r) => r.assembly).map((r) => r.assembly))) {
-      const have = batch.assemblies.find((a) => same(a.code, code));
+    for (const code of new Set(ready.filter((r) => r.assembly).map((r) => r.assembly))) {
+      const have = existingAsm(code);
       if (have) { asmId.set(code.toLowerCase(), have.id); continue; }
       const res = await post("/api/part-groups", { projectId, code: code.trim(), name: code.trim(), qty: setsForAssembly(rows, code) });
       if (res.ok && typeof res.data?.id === "string") asmId.set(code.toLowerCase(), res.data.id);
-      else if (res.offline) { offline = true; break; }
     }
 
     // 2) the parts, one by one (each one is its own step in the Activity)
-    for (const r of todo) {
-      if (offline) break;
+    for (const r of ready) {
       patch(r.key, { status: "importing", error: undefined });
       const gid = r.assembly ? asmId.get(r.assembly.toLowerCase()) : undefined;
       if (r.assembly && !gid) { failed++; patch(r.key, { status: "error", error: `Could not create the assembly "${r.assembly}"` }); continue; }
       const body = r.body!;
-      const target = plan!.target(r.kind);
-      const sets = r.assembly ? (batch.assemblies.find((a) => same(a.code, r.assembly))?.qty ?? setsOf(r.assembly)) : (r.sets ?? 1);
-      const res = await postRetry("/api/takeoff/parts", {
+      const target = plan.target(r.kind);
+      const res = await post("/api/takeoff/parts", {
         drawingId: target.drawingId, itemNo: target.nextItemNo(), description: r.description, material: body.material, side: body.side, paintSides: body.paintSides,
-        qty: r.qtyPerSet * sets, buyWeightKg: null, partType: body.partType, thicknessMm: body.thicknessMm, geometry: body.geometry,
+        qty: totalQty(r), buyWeightKg: null, partType: body.partType, thicknessMm: body.thicknessMm, geometry: body.geometry,
         areaFormula: body.areaFormula, remark: r.remark || null,
-        importBatchId: batch.batchId, sourceKey: r.sourceKey,
         ...(gid ? { groupId: gid, qtyPerAssembly: r.qtyPerSet } : {}), ...(r.pos ? { posNo: r.pos } : {}),
       });
-      const id = res.data?.id;
-      if (res.ok && typeof id === "string") { ok++; patch(r.key, { status: "done", partId: id }); keep(r, id); }
-      else if (res.offline) { offline = true; patch(r.key, { status: "idle" }); }
-      else { failed++; patch(r.key, { status: "error", error: res.error }); }
-    }
-
-    if (offline) {
-      setBusy(false);
-      setResumable(true);
-      toast.error(`Connection lost: ${before.length + ok} part(s) are saved. Press Import again to continue.`, { duration: 15000 });
-      return;
+      if (res.ok) {
+        ok++; patch(r.key, { status: "done" });
+        const id = res.data?.id;
+        if (typeof id === "string") {
+          saved.push({ id, description: r.description, partType: body.partType, geometry: body.geometry, areaFormula: body.areaFormula });
+          if (r.scope) savedIds.scope.set(r.scope, [...(savedIds.scope.get(r.scope) ?? []), id]);
+          if (r.workOrder) savedIds.workOrder.set(r.workOrder, [...(savedIds.workOrder.get(r.workOrder) ?? []), id]);
+        }
+      } else { failed++; patch(r.key, { status: "error", error: res.error }); }
     }
 
     // 3) scopes and work orders: find by name (a work order also by code) or create, then put the new parts in
@@ -205,8 +144,8 @@ export function ExcelImportDialog({
     for (const kind of ["scope", "workOrder"] as const) {
       for (const [name, partIds] of savedIds[kind]) {
         const found = kind === "scope"
-          ? batch.scopes.find((s) => same(s.description, name))?.id
-          : batch.workOrders.find((w) => same(w.code, name) || same(w.name, name))?.id;
+          ? groupings?.scopes.find((s) => same(s.description, name))?.id
+          : groupings?.workOrders.find((w) => same(w.code, name) || same(w.name, name))?.id;
         let targetId = found;
         if (!targetId) {
           const made = await post("/api/part-groupings", kind === "scope" ? { kind, projectId, description: name } : { kind, projectId, name });
@@ -226,11 +165,10 @@ export function ExcelImportDialog({
     }
 
     setBusy(false);
-    if (saved.length) { toast.success(`${ok} part(s) imported${before.length ? `, ${before.length} were already saved` : ""}`, sendNote ? { description: sendNote, duration: 9000 } : undefined); onImported(); }
-    if (groupingFailed) setResumable(true);
+    if (ok) { toast.success(`${ok} part(s) imported`, sendNote ? { description: sendNote, duration: 9000 } : undefined); onImported(); }
     if (groupingFailed) toast.error("Some parts could not be put into their Scope / Work Order - set those in the table");
     if (failed) toast.error(`${failed} row(s) could not be saved - see the list`);
-    else if (!groupingFailed) { reset(); onOpenChange(false); }
+    else if (ok) { reset(); onOpenChange(false); }
   }
 
   return (
@@ -264,12 +202,6 @@ export function ExcelImportDialog({
         </div>
         <input ref={inputRef} type="file" accept=".xlsx" className="hidden"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void addFile(f); e.target.value = ""; }} />
-
-        {resumable && (
-          <div className="rounded-md border border-emerald-500/40 bg-emerald-500/5 px-3 py-2 text-xs">
-            {rows.filter((r) => r.status === "done").length} row(s) of this file are already saved (marked with a check). Import saves only the rest. To add them a second time on purpose, rename the file.
-          </div>
-        )}
 
         {warnings.length > 0 && (
           <div className="space-y-0.5 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
@@ -348,9 +280,9 @@ export function ExcelImportDialog({
           </span>
           <div className="flex gap-2">
             <Button variant="ghost" disabled={busy} onClick={() => close(false)}>Close</Button>
-            <Button disabled={busy || (ready.length === 0 && !resumable)} onClick={runImport}>
+            <Button disabled={busy || ready.length === 0} onClick={runImport}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
-              {ready.length > 0 ? `Import ${ready.length} part(s)` : resumable ? "Finish import" : "Import"}
+              Import {ready.length > 0 ? `${ready.length} part(s)` : ""}
             </Button>
           </div>
         </DialogFooter>
