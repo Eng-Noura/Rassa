@@ -46,6 +46,9 @@ const mapRefs = <T extends SketchConstraint | SketchDimension>(c: T, map: (ref: 
 /** Removes points nothing uses and rules that point at things that are gone. */
 export function prune(s: Sketch): Sketch {
   const used = new Set(s.entities.flatMap(pointsOf));
+  // the sharp corner of a fillet or chamfer: on a line that is still there, with a size measured to it
+  const lines = new Set(s.entities.map((e) => e.id));
+  for (const c of s.constraints) if (c.type === "pointon" && lines.has(c.on) && s.dimensions.some((d) => refs(d).includes(c.p))) used.add(c.p);
   const points = s.points.filter((p) => used.has(p.id));
   const alive = new Set([ORIGIN, ...points.map((p) => p.id), ...s.entities.map((e) => e.id)]);
   const keep = <T extends SketchConstraint | SketchDimension>(list: T[]) => list.filter((c) => refs(c).every((r) => alive.has(r)));
@@ -237,7 +240,7 @@ function corner(s: Sketch, pointId: string, setback: (halfAngle: number) => numb
 }
 
 /** Pulls both lines back from the corner and moves their rules onto the new ends. */
-function cutCorner(s: Sketch, found: Exclude<ReturnType<typeof corner>, { error: string }>) {
+function cutCorner(s: Sketch, found: Exclude<ReturnType<typeof corner>, { error: string }>, keepSharp = false) {
   let out = s;
   const ends = found.sides.map((side) => {
     const r = pointAt(out, [found.p[0] + side.u[0] * found.t, found.p[1] + side.u[1] * found.t]);
@@ -245,16 +248,22 @@ function cutCorner(s: Sketch, found: Exclude<ReturnType<typeof corner>, { error:
     out = { ...out, entities: out.entities.map((e) => (e.id === side.line.id ? { ...side.line, ...(side.atA ? { a: r.id } : { b: r.id }) } : e)) };
     return r.id;
   });
+  // a corner that sizes are measured to stays as a point where the two lines would still meet, so no size is lost
+  const corners = new Set(found.sides.map((x) => x.near));
+  const sharp = [...corners].filter((p) => keepSharp || s.dimensions.some((d) => ("a" in d && (d.a === p || d.b === p)) || ("p" in d && d.p === p)));
+  const gone = (p: string) => corners.has(p) && !sharp.includes(p);
   const moved = <T extends SketchConstraint | SketchDimension>(list: T[]) =>
     list.flatMap((c): T[] => {
       if (!("a" in c)) return c.type === "equal" && found.sides.some((x) => x.line.id === c.first || x.line.id === c.second) ? [] : [c];
       const i = found.sides.findIndex((x) => (c.a === x.near && c.b === x.far) || (c.b === x.near && c.a === x.far));
       if (i >= 0 && !("value" in c)) return [{ ...c, a: c.a === found.sides[i].near ? ends[i] : c.a, b: c.b === found.sides[i].near ? ends[i] : c.b }];
-      return found.sides.some((x) => x.near === c.a || x.near === c.b) ? [] : [c];
+      return gone(c.a) || gone(c.b) ? [] : [c];
     });
   const before = out.constraints.length + out.dimensions.length;
   out = { ...out, constraints: moved(out.constraints), dimensions: moved(out.dimensions) };
-  return { sketch: out, ends, dropped: before - out.constraints.length - out.dimensions.length };
+  const lost = before - out.constraints.length - out.dimensions.length;
+  for (const p of sharp) for (const side of found.sides) out = { ...out, constraints: [...out.constraints, { id: newId(out, "k"), type: "pointon", p, on: side.line.id }] };
+  return { sketch: out, ends, sharp, dropped: lost };
 }
 
 export function fillet(s: Sketch, pointId: string, radius: number): Edit {
@@ -279,9 +288,12 @@ export function chamfer(s: Sketch, pointId: string, distance: number): Edit {
   if (!(distance > TOL)) return fail("Enter a distance larger than 0.");
   const found = corner(s, pointId, () => distance);
   if ("error" in found) return fail(found.error!);
-  const cut = cutCorner(s, found);
+  // on a dimensioned drawing the two chamfer lengths become sizes too, measured from the sharp corner
+  const cut = cutCorner(s, found, s.dimensions.length > 0);
   const line: SketchEntity = { id: newId(cut.sketch, "l"), type: "line", a: cut.ends[0], b: cut.ends[1], ...(found.sides.every((x) => x.line.construction) ? { construction: true } : {}) };
-  return { ok: true, sketch: prune({ ...cut.sketch, entities: [...cut.sketch.entities, line] }), dropped: cut.dropped };
+  let out: Sketch = { ...cut.sketch, entities: [...cut.sketch.entities, line] };
+  if (cut.sharp.length) found.sides.forEach((side, i) => { out = { ...out, dimensions: [...out.dimensions, { id: newId(out, "d"), type: "distance", a: side.near, b: cut.ends[i], value: distance }] }; });
+  return { ok: true, sketch: prune(out), dropped: cut.dropped };
 }
 
 // ------------------------------------------------------------------------------------------------ trim

@@ -2,7 +2,7 @@
 import * as React from "react";
 import { useImportMode } from "../import-mode-dialog";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { Sparkles, Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { useTakeoffProject } from "@/features/takeoff/project-context";
 import { Button } from "@/components/ui/button";
@@ -66,6 +66,8 @@ type Sel,type Settings
 } from "./engine";
 import { copyGroup } from "./duplicate";
 import { lotSettingsOf, syncSheetLots } from "./nest-helpers";
+import { deepNest } from "./deep-nest";
+import { sparrowSolver } from "./hooks/sparrow-solver";
 import { selectCls, Field } from "./components/field";
 import { SheetSourcesPanel } from "./components/sheet-sources-panel";
 import { PartThumb } from "./components/part-thumbs";
@@ -824,6 +826,52 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       setResult(res);
     }
     setRunning(false);
+  }
+
+  /** Tries to beat the nest on screen for the non-rectangular parts; the current sheets stay wherever it cannot. */
+  async function strongOptimise() {
+    const base = resultRef.current;
+    if (running || !base || !resS) return;
+    const my = ++runRef.current;
+    stopRef.current = false;
+    selRef.current = null;
+    bump();
+    setRunning(true);
+    setStatus("Strong optimise: starting…");
+    setProgress(0);
+    const stopped = () => stopRef.current || my !== runRef.current;
+    const solver = sparrowSolver(stopped);
+    try {
+      const out = await deepNest(base, {
+        S: resS,
+        groups: groupsRef.current,
+        lotSettings: lotSettingsOf(cfg),
+        solve: solver.solve,
+        shouldStop: stopped,
+        onStatus: setStatus,
+        onProgress: setProgress,
+      });
+      if (my !== runRef.current) return;
+      if (out.improved) {
+        setActiveNestId(null);
+        setResult(out.result);
+        const text = out.after < out.before ? `${out.before} → ${out.after} sheets` : "a longer piece left over";
+        setStatus(`Strong optimise: ${text}.`);
+        toast.success(`Strong optimise: ${text}.`, { action: { label: "Undo", onClick: () => setResult(base) } });
+      } else if (out.error) {
+        setStatus(`Strong optimise could not run, the nest is unchanged. (${out.error.split("\n")[0]})`);
+        toast.error("Strong optimise could not run.");
+      } else {
+        setStatus(
+          out.tried
+            ? "Strong optimise found nothing better: the nest is unchanged."
+            : "Strong optimise needs at least two sheets of one thickness with non-rectangular parts, and a spacing of 1 mm or more.",
+        );
+      }
+    } finally {
+      solver.close();
+      if (my === runRef.current) setRunning(false);
+    }
   }
 
   /** Is there a nest on screen whose sheet size / edge margin the next parts must keep? */
@@ -1614,6 +1662,15 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   Stop
                 </Button>
               </div>
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() => void strongOptimise()}
+                disabled={running || !result?.sheets.length || !!result.manual}
+                title={result?.manual ? "Not available after manual changes: it would replace your arrangement" : "Slower second pass for non-rectangular parts. It keeps the current sheets unless it does better."}
+              >
+                <Sparkles /> Strong optimise
+              </Button>
               <Button variant="outline" className="w-full" onClick={exportDxf} disabled={!canExport}>
                 <Download /> Export DXF
               </Button>

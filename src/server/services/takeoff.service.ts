@@ -75,16 +75,34 @@ export async function deleteDrawing(id: string, userId: string) {
 
 // A grouped part's quantity is always derived from its assembly (group qty x qtyPerAssembly); the qty the client
 // sent only counts for an ungrouped part.
-export async function createPart(input: TakeoffPartInputData, userId: string) {
+/** The part an earlier try of the same import row already saved, if any. */
+async function importedPart(key: { importBatchId: string; sourceKey: string }) {
+  const row = await prisma.takeoffPart.findUnique({ where: { importBatchId_sourceKey: key }, include: PART_INCLUDE });
+  return row ? toLegacyPart(row) : null;
+}
+
+export async function createPart(input: TakeoffPartInputData, userId: string, key?: { importBatchId: string; sourceKey: string }) {
   const projectId = await projectOfDrawing(input.drawingId);
+  let itemNo = input.itemNo;
+  if (key) {
+    const batch = await prisma.partImportBatch.findUnique({ where: { id: key.importBatchId }, select: { projectId: true } });
+    if (batch?.projectId !== projectId) throw new Error("NOT_FOUND");
+    // the answer to an earlier try may have been lost on the way: hand back that part, do not make a second one
+    const saved = await importedPart(key);
+    if (saved) return saved;
+    // a continued import may hold an out-of-date list, so the line number is taken here
+    const last = await prisma.takeoffPart.aggregate({ where: { drawingId: input.drawingId }, _max: { itemNo: true } });
+    itemNo = (last._max.itemNo ?? 0) + 1;
+  }
   const groupId = input.groupId ?? null;
   const qtyPerAssembly = input.qtyPerAssembly ?? 1;
   const qty = groupId ? await resolvePartQty(projectId, groupId, qtyPerAssembly, input.qty) : input.qty;
-  const { props, ...columns } = await partData({ ...input, qty });
+  const { props, ...columns } = await partData({ ...input, itemNo, qty });
+  const source = key ? { ...key, sourceType: "EXCEL" as const } : {};
   const { result: part } = await trackPartChange(
     { userId, projectId, label: (p: { description: string }) => undoLabel("Add", [p.description]), beforeIds: [], afterIds: (p) => [p.id] },
     async () => toLegacyPart(
-      await prisma.takeoffPart.create({ data: { ...columns, ...props, projectId, drawingId: input.drawingId, groupId, qtyPerAssembly, createdById: userId }, include: PART_INCLUDE }),
+      await prisma.takeoffPart.create({ data: { ...columns, ...props, ...source, projectId, drawingId: input.drawingId, groupId, qtyPerAssembly, createdById: userId }, include: PART_INCLUDE }),
     ),
   );
   await logActivity({ userId, action: "CREATE", entity: "TAKEOFF_PART", entityId: part.id, projectId, detail: `Added "${part.description}" — ${part.partType}, qty ${part.qty}` });

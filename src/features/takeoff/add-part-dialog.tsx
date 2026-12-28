@@ -21,6 +21,7 @@ import { areaPerMeterOf, weightPerMeterOf } from "@/features/nesting/report/prof
 import { ManualDrawing } from "./manual-drawing/manual-drawing";
 import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
 import type { Sketch } from "@/lib/sketch/model";
+import { holeFromCutouts, polygonRegion, rectangleRegion, shapeRegion, sketchFromRegion } from "@/lib/sketch/from-shape";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
 import { developMiter, meanDiameter, miterEdges } from "@/lib/develop/miter";
@@ -214,6 +215,43 @@ function meshOf(f: F, flat: [number, number][] | null): Face[] {
   return flat ? [flat.map(([x, y]) => [x, 0, -y])] : [];
 }
 
+/** What the outline depends on: while this is unchanged the drawing is still the part's. */
+const outlineKey = (f: F) => JSON.stringify([toManual(f), f.shape === "Rectangle" || f.shape === "Custom" ? f.cutouts.trim() : ""]);
+
+interface StoredOutline { outer: { x: number; y: number }[]; holes: { x: number; y: number }[][] }
+
+/** The drawing of an existing plate from its sizes, and what of the part it cannot show. Throws when there is nothing to draw. */
+function drawingOf(f: F, built: Built, dxf: StoredOutline | null): { sketch: Sketch; note: string } {
+  if ("problem" in built) throw new Error(built.problem);
+  let region;
+  let drawnCutouts = false;
+  if (dxf) {
+    region = polygonRegion(dxf.outer, dxf.holes);
+    drawnCutouts = true;
+  } else if (f.shape === "Rectangle" || f.shape === "Custom") {
+    const typed = holeFromCutouts(f.cutouts);
+    const hole = f.shape === "Rectangle" && f.hasHole ? Number(f.hole) : typed ?? 0;
+    region = rectangleRegion(Number(f.length), Number(f.width), hole);
+    drawnCutouts = typed !== null && region.holes.length === 1;
+  } else {
+    const flat = ["Circle", "Triangle", "Trapezoid", "Arc"].includes(f.shape);
+    const shape = cleanNestShape(built.body.geometry.nestShape) ?? (flat ? cleanNestShape(toManual(f)) : null);
+    if (shape) region = shapeRegion(shape);
+    else {
+      const geo = buildManualShape(toManual(f));
+      if ("error" in geo) throw new Error(geo.error);
+      const ring = (l: [number, number][]) => l.map(([x, y]) => ({ x, y }));
+      region = polygonRegion(ring(geo.outer), geo.holes.map(ring));
+    }
+  }
+  const made = sketchFromRegion(region);
+  if (!made.ok) throw new Error(made.error);
+  const note = !drawnCutouts && f.cutouts.trim()
+    ? `This part has cut-outs typed as an area (${f.cutouts.trim()} m²) with no position, so they are not drawn. Draw them before saving: the area and weight are worked out from the drawing only.`
+    : "";
+  return { sketch: made.sketch, note };
+}
+
 function build(f: F, tab: Tab): Built {
   const qty = Number(f.qty);
   if (!(qty >= 1)) return { problem: "Quantity must be 1 or more." };
@@ -307,9 +345,10 @@ export function AddPartDialog({
   const [drawn, setDrawn] = React.useState(false);
   const [sketched, setSketched] = React.useState<DrawnState | null>(null);
   const onSketch = React.useCallback((sketch: Sketch, solved: Solved | null) => setSketched({ sketch, solved }), []);
-  const [saved, setSaved] = React.useState<{ id: string; sketch: Sketch } | null>(null);
-  const initial = editing && saved?.id === editing.id ? saved.sketch : undefined;
-  const canDraw = baseTab === "2D" && (!editing || !!initial);
+  // an edited part: what is stored for it, and the drawing that is open (made again when the sizes change)
+  const [stored, setStored] = React.useState<{ id: string; sketch: Sketch | null; dxf: StoredOutline | null } | null>(null);
+  const [draft, setDraft] = React.useState<{ key: string; sketch: Sketch; note: string } | null>(null);
+  const canDraw = baseTab === "2D" && (!editing || (editing.partType === "PLATE" && !showElbow && !f.asBar));
   const drawing = canDraw && mode === "draw";
   const [fullScreen, setFullScreen] = React.useState(false);
   const full = drawing && fullScreen;
@@ -331,15 +370,16 @@ export function AddPartDialog({
     setDrawn(false);
     setFullScreen(false);
     setSketched(null);
-    setSaved(null);
+    setStored(null);
+    setDraft(null);
     setElbowOn(false);
     setElbow(emptyElbow);
     setOneD(null);
     setTemplateName(null);
     setPast({ list: [], i: -1 });
-    const stored = (editing?.geometry as { elbow?: ElbowShape } | null | undefined)?.elbow;
-    if (editing && stored) {
-      setElbow({ name: editing.description, od: String(stored.od), thk: str(editing.thicknessMm), radius: String(stored.radius), angle: String(stored.angle), gores: String(stored.gores), qty: String(editing.qty), material: editing.material ?? "", side: editing.side, paintSides: String(editing.paintSides), posNo: editing.posNo ?? "", remark: editing.remark ?? "" });
+    const bent = (editing?.geometry as { elbow?: ElbowShape } | null | undefined)?.elbow;
+    if (editing && bent) {
+      setElbow({ name: editing.description, od: String(bent.od), thk: str(editing.thicknessMm), radius: String(bent.radius), angle: String(bent.angle), gores: String(bent.gores), qty: String(editing.qty), material: editing.material ?? "", side: editing.side, paintSides: String(editing.paintSides), posNo: editing.posNo ?? "", remark: editing.remark ?? "" });
       setElbowOn(true);
       return;
     }
@@ -347,8 +387,12 @@ export function AddPartDialog({
     // a part that was drawn opens on its drawing
     let alive = true;
     fetch(`/api/takeoff/parts/${editing.id}/sketch`)
-      .then(async (r) => (r.ok ? ((await r.json()) as { sketch: Sketch | null }).sketch : Promise.reject()))
-      .then((sketch) => { if (alive && sketch) { setSaved({ id: editing.id, sketch }); setMode("draw"); setDrawn(true); } })
+      .then(async (r) => (r.ok ? ((await r.json()) as { sketch: Sketch | null; outline: StoredOutline | null }) : Promise.reject()))
+      .then(({ sketch, outline }) => {
+        if (!alive) return;
+        setStored({ id: editing.id, sketch, dxf: outline });
+        if (sketch) { setDraft({ key: outlineKey(fromPart(editing).f), sketch, note: "" }); setMode("draw"); setDrawn(true); }
+      })
       .catch(() => { if (alive) toast.error("The saved drawing could not be loaded."); });
     return () => { alive = false; };
   }, [open, nextItemNo, tabProp, editing, baseTab]);
@@ -374,6 +418,27 @@ export function AddPartDialog({
   }
 
   const built = build(f, tab);
+  // until the stored drawing has arrived, opening one made from the sizes could overwrite it
+  const drawReady = !editing || stored?.id === editing.id;
+  function openDrawing() {
+    if (editing) {
+      if (!stored) return;
+      const key = outlineKey(f);
+      if (draft?.key !== key) {
+        const unchanged = key === outlineKey(fromPart(editing).f);
+        try {
+          if (unchanged && editing.dxf && !stored.sketch && !stored.dxf) throw new Error("The DXF outline of this part could not be read.");
+          setDraft({ key, ...(unchanged && stored.sketch ? { sketch: stored.sketch, note: "" } : drawingOf(f, built, unchanged ? stored.dxf : null)) });
+          setSketched(null);
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : "This part cannot be drawn.");
+          return;
+        }
+      }
+    }
+    setMode("draw");
+    setDrawn(true);
+  }
   const ok = !("problem" in built);
   const noHole = NO_HOLE.has(f.shape);
   const touched = [f.length, f.width, f.a, f.b, f.d1, f.d2, f.height, f.radius, f.cpValue, f.thk, f.profile, f.hrLength, f.od, f.pipeLength].some((v) => v.trim() !== "");
@@ -595,7 +660,7 @@ export function AddPartDialog({
         // the drawing tab needs room: a wide window, or the whole screen
         className={cn(
           "w-[calc(100vw-1rem)] overflow-y-auto p-4 sm:p-6",
-          full ? "h-[100dvh] max-h-none w-screen max-w-none content-start gap-3 rounded-none sm:p-4" : drawing || baseTab === "2D" ? "max-h-[95vh] max-w-[90rem]" : "max-h-[92vh] max-w-2xl",
+          full ? "h-[100dvh] max-h-none w-screen max-w-none content-start gap-3 rounded-none sm:p-4" : drawing || (baseTab === "2D" && !editing) ? "max-h-[95vh] max-w-[90rem]" : baseTab === "2D" ? "max-h-[95vh] max-w-3xl" : "max-h-[92vh] max-w-2xl",
         )}
         // Esc cancels the current drawing tool, and a stray click outside must not throw a drawing away
         onEscapeKeyDown={(e) => { if (drawing) e.preventDefault(); }}
@@ -620,11 +685,13 @@ export function AddPartDialog({
 
         {canDraw && drawing && (
           <div className="grid max-w-md grid-cols-2 gap-2" role="tablist">
-            <Button type="button" role="tab" aria-selected={!drawing} variant={drawing ? "outline" : "default"} onClick={() => setMode("size")}>Shape Library</Button>
-            <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
+            <Button type="button" role="tab" aria-selected={!drawing} variant={drawing ? "outline" : "default"} onClick={() => setMode("size")}>{editing ? "Sizes" : "Shape Library"}</Button>
+            <Button type="button" role="tab" aria-selected={drawing} variant={drawing ? "default" : "outline"} onClick={openDrawing}><Pencil className={iconCls} /> Manual Drawing</Button>
           </div>
         )}
-        {canDraw && drawn && <div hidden={!drawing}><ManualDrawing active={drawing} fullScreen={full} onChange={onSketch} initial={initial} /><AddDrawnPart state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
+        {canDraw && drawn && <div hidden={!drawing}>
+          {draft?.note && <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">{draft.note}</p>}
+          <ManualDrawing key={draft?.key} active={drawing} fullScreen={full} onChange={onSketch} initial={draft?.sketch} /><AddDrawnPart key={JSON.stringify([draft?.key, f.description, f.thk, f.qty, f.material])} state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
         {drawing && (
           <div className="flex justify-end">
             <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -633,7 +700,7 @@ export function AddPartDialog({
         {!drawing && (<>
         {tab === "2D" && f.shape === "Custom" && (
           <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
-            This plate has its own area formula (shown below), so it is kept as it is. Pick a shape to work its area out from sizes instead.
+            This plate has its own area formula (shown below), so it is kept as it is.
           </p>
         )}
         {/* with the library on the left, Profiles / Pipes there already choose between the two */}
@@ -644,27 +711,32 @@ export function AddPartDialog({
           </div>
         )}
 
-        <div className={cn("grid grid-cols-1 gap-4", baseTab === "2D" && "lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]")}>
-          {baseTab === "2D" && (
+        <div className={cn("grid grid-cols-1 gap-4", baseTab === "2D" && !editing && "lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]")}>
+          {baseTab === "2D" && !editing && (
             <div className="flex min-h-0 flex-col gap-3 lg:h-[min(46rem,calc(95vh-11rem))]">
               {canDraw && (
                 <div className="grid grid-cols-2 gap-2" role="tablist">
                   <Button type="button" role="tab" aria-selected><Box className={iconCls} /> Shape Library</Button>
-                  <Button type="button" role="tab" aria-selected={false} variant="outline" onClick={() => { setMode("draw"); setDrawn(true); }}><Pencil className={iconCls} /> Manual Drawing</Button>
+                  <Button type="button" role="tab" aria-selected={false} variant="outline" onClick={openDrawing}><Pencil className={iconCls} /> Manual Drawing</Button>
                 </div>
               )}
               <ShapeLibrary
-                selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing && !elbowOn ? "Elbow" : undefined}
-                onPick={pickShape} onOpen1d={editing ? undefined : openOneD}
+                selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS}
+                onPick={pickShape} onOpen1d={openOneD}
                 sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
-                onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
-                favorites={favorites} recent={recent} templates={editing ? [] : templates}
+                onDraw={canDraw ? openDrawing : undefined}
+                favorites={favorites} recent={recent} templates={templates}
                 onStar={(k) => setFavorites((l) => (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]))}
                 onTemplate={applyTemplate} onRemoveTemplate={(name) => setTemplates((l) => l.filter((t) => t.name !== name))}
               />
             </div>
           )}
           <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1")}>
+            {editing && canDraw && (
+              <Button type="button" variant="outline" className="w-full" disabled={!drawReady} onClick={openDrawing}>
+                <Pencil className={iconCls} /> Edit in Manual Drawing (fillet, holes, cut-outs)
+              </Button>
+            )}
             {tab === "1D" && baseTab === "2D" && (f.kind1d === "PIPE" || sections.find(f.profile)) && (
               <div className="rounded-lg border border-border bg-secondary/40">
                 <ShapeView3D faces={sectionMesh(f.kind1d === "PIPE" ? "CHS" : sections.find(f.profile)!.family)} spin label="3D preview of the section, drag to turn" className="h-48 w-full p-3" />
@@ -673,7 +745,7 @@ export function AddPartDialog({
             {tab === "2D" && (
               <DevelopmentPanel
                 patterns={patterns} empty={emptyNote} mesh={mesh} lines={cuts}
-                onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
+                onDraw={canDraw && drawReady ? openDrawing : undefined}
                 onClear={() => { if (showElbow) setElbow(emptyElbow); else setF((p) => ({ ...emptyForm(Number(p.itemNo), p.shape, p.kind1d), material: p.material })); }}
                 onUndo={!showElbow && past.i > 0 ? () => step(-1) : undefined}
                 onRedo={!showElbow && past.i < past.list.length - 1 ? () => step(1) : undefined}

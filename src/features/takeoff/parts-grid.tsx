@@ -161,10 +161,10 @@ export function PartsGrid({
    * "replace or add?" (Replace deletes them with an Undo, like the bulk delete); then it finds or makes the drawing for each
    * kind (NESTING, NESTING-1D, ACCESSORIES) and hands back where each new part goes, with item numbers continuing in each.
    */
-  const prepareImport = async (scope: ImportScope | "2d"): Promise<ImportPlan | null> => {
+  const prepareImport = async (scope: ImportScope | "2d", opts?: { resume?: boolean }): Promise<ImportPlan | null> => {
     const kinds: PartKind[] = scope === "2d" ? ["2D"] : SCOPE_KINDS[scope];
     const existing = kinds.flatMap((k) => all[k]);
-    const mode = await importMode.ask(existing.length, `part(s) (${kinds.map((k) => KIND_NAME[k]).join(" + ")})`);
+    const mode = opts?.resume ? "add" : await importMode.ask(existing.length, `part(s) (${kinds.map((k) => KIND_NAME[k]).join(" + ")})`);
     if (mode === null) return null;
     const gone = new Set<string>();
     if (mode === "replace" && existing.length) {
@@ -182,6 +182,13 @@ export function PartsGrid({
       const want = DRAWING_OF[k];
       const d = drawings.find((x) => x.drawingNumber.trim().toLowerCase() === want.no.toLowerCase());
       let id = d?.id;
+      if (!id && opts?.resume) {
+        // the page may not have refreshed since the connection dropped: look before making a second one
+        const res = await fetch(`/api/takeoff/drawings?projectId=${encodeURIComponent(projectId)}`).catch(() => null);
+        if (!res?.ok) { toast.error("No connection - nothing more was imported"); return null; }
+        const fresh = (await res.json()) as { id: string; drawingNumber: string }[];
+        id = fresh.find((x) => x.drawingNumber.trim().toLowerCase() === want.no.toLowerCase())?.id;
+      }
       if (!id) {
         const res = await fetch("/api/takeoff/drawings", {
           method: "POST",

@@ -7,14 +7,15 @@ import { derived, storeGeometry } from "@/lib/geometry/exact-geometry";
 import { SketchSchema } from "@/lib/sketch/model";
 import { sketchProfile } from "@/lib/sketch/profile";
 
-/** The saved sketch of a part, or null when it was not drawn. */
+/** The saved sketch of a part (null when it was not drawn), and the outline of its DXF when it has one. */
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { res } = await requirePermission("takeoff.edit");
   if (res) return res;
   const { id } = await params;
-  const row = await prisma.partGeometry.findUnique({ where: { partId: id }, select: { sketch: true } });
+  const row = await prisma.partGeometry.findUnique({ where: { partId: id }, select: { sketch: true, source: true, outline: true, holes: true } });
   const parsed = SketchSchema.safeParse(row?.sketch);
-  return NextResponse.json({ sketch: parsed.success ? parsed.data : null });
+  const outline = row?.source === "DXF" ? { outer: row.outline, holes: row.holes ?? [] } : null;
+  return NextResponse.json({ sketch: parsed.success ? parsed.data : null, outline });
 }
 
 /** Stores the editable sketch and its exact shape on a plate. The shape is worked out here, not taken from the client. */
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const d = derived(profile.region);
   const json = (v: unknown) => v as Prisma.InputJsonValue;
-  const data = { source: "MANUAL" as const, outline: json(d.outline), holes: json(d.holes), exact: json(storeGeometry(profile.region)), sketch: json(parsed.data), extentXMm: d.extentXMm, extentYMm: d.extentYMm };
+  const data = { source: "MANUAL" as const, outline: json(d.outline), holes: json(d.holes), exact: json(storeGeometry(profile.region)), sketch: json(parsed.data), extentXMm: d.extentXMm, extentYMm: d.extentYMm, sourceFileId: null, sourceEntityKey: null };
   await prisma.partGeometry.upsert({ where: { partId: id }, create: { partId: id, partType: "PLATE", ...data }, update: data });
   return NextResponse.json({ ok: true }, { status: 201 });
 }
