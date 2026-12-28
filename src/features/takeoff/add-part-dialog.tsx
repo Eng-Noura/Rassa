@@ -19,6 +19,8 @@ import { useSteelSections } from "./use-steel-sections";
 import { isRodProfile } from "@/features/nesting/part-routing";
 import { areaPerMeterOf, weightPerMeterOf } from "@/features/nesting/report/profile-weight";
 import { ManualDrawing } from "./manual-drawing/manual-drawing";
+import { sketchProfile } from "@/lib/sketch/profile";
+import { derived } from "@/lib/geometry/exact-geometry";
 import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
 import type { Sketch } from "@/lib/sketch/model";
 import { holeFromCutouts, polygonRegion, rectangleRegion, shapeRegion, sketchFromRegion } from "@/lib/sketch/from-shape";
@@ -548,10 +550,15 @@ export function AddPartDialog({
   // a split cone shows one pattern per band instead of the whole flat pattern
   const spec3d = tab === "2D" && !showElbow && f.shape === "Cone" && isSplit(coneSpec(f)) ? coneSpec(f) : null;
   const bands = spec3d ? conePieces(spec3d) : [];
+  // a drawn part shows its drawing, not the box around it, for as long as its sizes are unchanged
+  const profile = editing && stored?.id === editing.id && stored.sketch && outlineKey(f) === outlineKey(fromPart(editing).f) ? sketchProfile(stored.sketch) : null;
+  const drawnShape = profile?.ok ? derived(profile.region) : null;
+  const xy = (p: { x: number; y: number }): [number, number] => [p.x, p.y];
   const patterns: Pattern[] = bands.length
     ? bands.map((b) => ({ name: b.name, note: `${b.name} × ${b.count}${b.name === "B1" && bands.length > 1 ? " (bottom)" : ""}, ${(b.areaMm2 / 1e6).toFixed(3)} m² each`, outer: b.outline, holes: [] }))
     : showElbow
     ? pieces.map((g) => ({ name: g.name, note: `${g.name}, ${g.kind} segment, seam at ${g.seam}`, outer: g.outline, holes: [] }))
+    : drawnShape ? [{ name: "flat", note: `Net flat area ${drawnShape.areaM2.toFixed(3)} m² per piece`, outer: drawnShape.outline.map(xy), holes: drawnShape.holes.map((h) => h.map(xy)) }]
     : geo && !("error" in geo) ? [{ name: "flat", note: `Net flat area ${(geo.area / 1e6).toFixed(3)} m² per piece`, outer: geo.outer, holes: geo.holes }] : [];
   const emptyNote = showElbow ? (elbow.od || elbow.thk || elbow.radius ? elbowError : "Type the sizes to see each segment.")
     : touched ? ("problem" in built ? built.problem : geo && "error" in geo ? geo.error : "") : "Type the sizes to see the flat pattern.";
@@ -691,7 +698,7 @@ export function AddPartDialog({
         )}
         {canDraw && drawn && <div hidden={!drawing}>
           {draft?.note && <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">{draft.note}</p>}
-          <ManualDrawing key={draft?.key} active={drawing} fullScreen={full} onChange={onSketch} initial={draft?.sketch} /><AddDrawnPart key={JSON.stringify([draft?.key, f.description, f.thk, f.qty, f.material])} state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
+          <ManualDrawing key={draft?.key} active={drawing} fullScreen={full} onChange={onSketch} initial={draft?.sketch} /><AddDrawnPart key={JSON.stringify([draft?.key, f.description, f.thk, f.qty, f.material])} state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} lockedQty={!!editing?.groupId} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
         {drawing && (
           <div className="flex justify-end">
             <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>

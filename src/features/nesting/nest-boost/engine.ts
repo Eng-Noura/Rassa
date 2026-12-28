@@ -1458,7 +1458,8 @@ export function path(g: Group, rot: number, dx: number, dy: number): Path2D {
   return P;
 }
 
-export const partColor = (g: Group) => `hsl(${(((g.cid ?? g.id) * 67) % 360)} 60% 55%)`;
+/** Steel grey; the shade differs a little from part to part so neighbours can still be told apart. */
+export const partColor = (g: Group) => `hsl(212 12% ${58 + (((g.cid ?? g.id) * 7) % 16)}%)`;
 
 /** Two identical right/any triangles nested as one rectangle-ish pair. */
 export function pairOf(g: Group, common: boolean, gap: number): Group | null {
