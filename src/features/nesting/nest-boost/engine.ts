@@ -2125,6 +2125,26 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
         best = { ...best, sheets: tidy };
       }
     }
+    // rectangles mixed with other shapes: the grid leaves part-sized holes between the rectangles. Lay the rectangles out
+    // exactly first, fill the space left with the other parts, and keep that where it needs fewer sheets or less length
+    const rects = sub.filter((g) => isRect(g, 0));
+    if (best && !seedIdx.length && rects.length && rects.length < sub.length && !o.shouldStop()) {
+      const tidy = tidyRectangles(S, rects, R);
+      if (tidy) {
+        const rest = sub.filter((g) => !isRect(g, 0)).sort((a, b) => b.area - a.area);
+        const r = await attempt(S, rc, rest, R, o.shouldStop, tidy.map((x) => seedOf(S, x)));
+        const last = (list: Sheet[]) => list[list.length - 1]!.used;
+        const better = best.un.length > 0 || r.sheets.length < best.sheets.length || (r.sheets.length === best.sheets.length && last(r.sheets) < last(best.sheets));
+        if (!r.un.length && !o.shouldStop() && better) {
+          for (const x of r.sheets) {
+            x.th = th;
+            x.material = material;
+            if (lc.marks) { x.mg = S.mg; x.gp = S.gp; }
+          }
+          best = { ...r, sheets: r.sheets };
+        }
+      }
+    }
     // one shape repeated: straight columns replace the searched layout when they need fewer sheets or less length
     if (best && !seedIdx.length && !o.shouldStop()) {
       const cols = columnSheets(S, sub, R);
