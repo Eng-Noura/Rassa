@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const givenSize = z.object({ v: z.number().positive(), basis: z.enum(["inside", "outside", "mean"]), t: z.number().positive() }).optional();
+
 export const takeoffDrawingSchema = z.object({
   projectId: z.string().min(1, "Project is required"),
   drawingNumber: z.string().min(1, "Drawing number is required"),
@@ -48,6 +50,9 @@ const plateSchema = z.object({
       z.object({ kind: z.literal("triangle"), a: z.number().positive(), b: z.number().positive(), angle: z.number().positive().lt(180), hole: z.number().positive().optional() }),
       z.object({ kind: z.literal("trapezoid"), a: z.number().positive(), b: z.number().positive(), h: z.number().positive(), right: z.boolean().optional(), hole: z.number().positive().optional() }),
       z.object({ kind: z.literal("arc"), r: z.number().min(0), w: z.number().positive(), angle: z.number().positive().max(360), hole: z.number().positive().optional() }),
+      z.object({ kind: z.literal("miter"), d: z.number().positive(), basis: z.enum(["inside", "outside", "mean"]), t: z.number().positive(), len: z.number().positive(), a1: z.number().min(0).max(80), a2: z.number().min(0).max(80), turn: z.number(), seam: z.number() }),
+      z.object({ kind: z.literal("cylinder"), d: z.number().positive(), h: z.number().positive(), given: givenSize }),
+      z.object({ kind: z.literal("cylpart"), r: z.number().positive(), h: z.number().positive(), h2: z.number().positive().optional(), by: z.literal("arc"), v: z.number().positive(), typed: z.object({ by: z.enum(["Chord", "Angle", "Slope"]), v: z.number().positive() }).optional(), given: givenSize }),
     ]).optional().nullable(),
   }),
   areaFormula: z.string().max(300).optional().nullable(),
@@ -61,6 +66,9 @@ const coneSchema = z.object({
     d1: z.number().positive("D1 is required"),
     d2: z.number().positive("D2 is required"),
     height: z.number().positive("Height is required"),
+    // A cone cut into pieces stays ONE part: how many pieces around it (cuts from the apex) and along its height
+    around: z.number().int().min(1).max(36).optional(),
+    along: z.number().int().min(1).max(20).optional(),
   }),
   areaFormula: z.string().max(300).optional().nullable(),
 });

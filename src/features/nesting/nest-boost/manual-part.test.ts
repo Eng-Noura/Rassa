@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addManualPart, buildManualShape, coneFlat, cylPartInfo, cylPartFlat, manualPartName, resizeGroup, type Group } from "./engine";
+import { addManualPart, buildManualShape, coneFlat, cylPartInfo, cylPartFlat, cylCutHeight, manualPartName, resizeGroup, type Group } from "./engine";
 
 const geo = (s: Parameters<typeof buildManualShape>[0]) => {
   const r = buildManualShape(s);
@@ -254,14 +254,14 @@ describe("parts typed in by hand", () => {
     expect(manualPartName({ kind: "cylpart", r: 2840, h: 720, by: "angle", v: 30 })).toBe("Cylinder part R2840 30° ×720");
   });
 
-  it("cylinder part cut off at an angle: right trapezoid, length from the cut angle", () => {
+  it("cylinder part cut off at an angle: curved edge, length from the cut angle", () => {
     // heights 137 and 861, 15° in the flat pattern → length = 724 / tan 15°
     const g = geo({ kind: "cylpart", r: 2940, h: 137, h2: 861, by: "slope", v: 15 });
     const L = 724 / Math.tan((15 * Math.PI) / 180);
     expect(g.w).toBeCloseTo(L, 6);
     expect(g.h).toBeCloseTo(861, 6);
-    expect(g.area).toBeCloseTo((L * (137 + 861)) / 2, 4);
-    expect(g.outer).toHaveLength(4);
+    expect(Math.abs(g.area - (L * (137 + 861)) / 2)).toBeLessThan(0.1 * L); // polyline within 0.1 mm of the curve
+    expect(g.outer.length).toBeGreaterThan(10);
     // same part given by its arc length
     const g2 = geo({ kind: "cylpart", r: 2940, h: 137, h2: 861, by: "arc", v: L });
     expect(g2.area).toBeCloseTo(g.area, 4);
@@ -277,5 +277,34 @@ describe("parts typed in by hand", () => {
     expect(buildManualShape({ kind: "cylpart", r: 2940, h: 137, h2: 861, by: "slope", v: 90 })).toHaveProperty("error");
     expect(buildManualShape({ kind: "cylpart", r: 2940, h: 137, h2: NaN, by: "arc", v: 1000 })).toBeDefined();
     expect(buildManualShape({ kind: "cylpart", r: 2940, h: 137, h2: 0, by: "arc", v: 1000 })).toHaveProperty("error");
+  });
+
+  it("cut cylinder part: every point of the cut edge lies on one flat plane", () => {
+    const r = 1000, t = Math.PI / 2, h = 200, h2 = 500;
+    const g = geo({ kind: "cylpart", r, h, h2, by: "angle", v: 90 });
+    const len = r * t, b = (h2 - h) / (2 * r * Math.sin(t / 2));
+    for (const [x, y] of g.outer.slice(2)) expect(y).toBeCloseTo((h + h2) / 2 + b * r * Math.sin(x / r - t / 2), 9);
+    expect(g.outer[2]).toEqual([len, expect.closeTo(h2, 9)]);
+    expect(g.outer.at(-1)).toEqual([0, expect.closeTo(h, 9)]);
+    // half way round the piece is at the mean height, a quarter is not where a straight line would put it
+    expect(cylCutHeight(len / 2, len, r, h, h2)).toBeCloseTo(350, 9);
+    expect(cylCutHeight(len / 4, len, r, h, h2)).toBeCloseTo(350 - (150 * Math.sin(t / 4)) / Math.sin(t / 2), 9);
+  });
+
+  it("cut cylinder part: the polyline stays within 0.1 mm of the curve", () => {
+    const r = 2000, h = 300, h2 = 1500;
+    const g = geo({ kind: "cylpart", r, h, h2, by: "angle", v: 150 });
+    const edge = g.outer.slice(2);
+    for (let i = 1; i < edge.length; i++) {
+      const [a, b] = [edge[i - 1]!, edge[i]!];
+      const mid = cylCutHeight((a[0] + b[0]) / 2, g.w, r, h, h2);
+      expect(Math.abs(mid - (a[1] + b[1]) / 2)).toBeLessThanOrEqual(0.1);
+    }
+  });
+
+  it("cut cylinder part past 180°: the curve rises above both ends, and may not cross the bottom", () => {
+    const g = geo({ kind: "cylpart", r: 500, h: 1000, h2: 1200, by: "angle", v: 270 });
+    expect(g.h).toBeCloseTo(1100 + 100 / Math.sin((3 * Math.PI) / 4), 9);
+    expect(buildManualShape({ kind: "cylpart", r: 500, h: 50, h2: 900, by: "angle", v: 270 })).toHaveProperty("error");
   });
 });

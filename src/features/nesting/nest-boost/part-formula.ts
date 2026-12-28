@@ -1,3 +1,4 @@
+import { meanDiameter } from "@/lib/develop/miter";
 import { coneFlat, cylPartFlat, type Group, type ManualShape, type Pt } from "./engine";
 
 /** How a part's outline and area are worked out, as lines of text with the real numbers filled in. */
@@ -56,6 +57,15 @@ export function formulaFromShape(s: ManualShape): ShapeFormula | null {
       base = ((s.a + s.b) / 2) * s.h;
       steps.push(`Area = (bottom + top) / 2 × height = (${f(s.a)} + ${f(s.b)}) / 2 × ${f(s.h)} = ${f0(base)} mm²`);
       break;
+    case "miter": {
+      title = "Cylinder with cut ends (flat pattern)";
+      const dm = meanDiameter(s);
+      base = Math.PI * dm * s.len;
+      steps.push(`Mean Ø = ${f(dm)} mm (from the ${s.basis} Ø ${f(s.d)}, thickness ${f(s.t)}), flat width = π × mean Ø = ${f(Math.PI * dm)} mm`);
+      steps.push(`Cut ends ${f(s.a1)}° and ${f(s.a2)}° from square, turned ${f(s.turn)}°, seam at ${f(s.seam)}°`);
+      steps.push(`Area = π × mean Ø × centre length = ${f(Math.PI * dm)} × ${f(s.len)} = ${f0(base)} mm²`);
+      break;
+    }
     case "cylinder":
       title = "Cylinder (flat pattern)";
       base = Math.PI * s.d * s.h;
@@ -70,7 +80,7 @@ export function formulaFromShape(s: ManualShape): ShapeFormula | null {
       steps.push(`Radius ${f(s.r)} mm covers ${f(i.angle)}° → arc length = r × angle = ${f(s.r)} × ${f(i.angle)}° × π / 180 = ${f(i.arc)} mm (chord ${f(i.chord)}, rise ${f(i.rise)})`);
       if (s.h2 !== undefined && !Number.isNaN(s.h2)) {
         base = ((s.h + s.h2) / 2) * c.len;
-        steps.push(`Cut at a slant: the flat pattern is a trapezoid, heights ${f(s.h)} and ${f(s.h2)}`);
+        steps.push(`Cut by a flat plane: the cut edge is a curve on the flat pattern, end heights ${f(s.h)} and ${f(s.h2)}`);
         steps.push(`Area = (h1 + h2) / 2 × arc = (${f(s.h)} + ${f(s.h2)}) / 2 × ${f(c.len)} = ${f0(base)} mm²`);
       } else {
         base = c.len * s.h;

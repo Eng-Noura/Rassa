@@ -4,6 +4,7 @@ import { addFileParts, addManualPart, parseDXF, type Counters, type Group, type 
 import { UNIT_SCALE } from "./nest-helpers";
 import { partRev } from "../part-rev";
 import { elbowPieces, elbowPlate, type ElbowShape } from "@/lib/develop/elbow";
+import { coneSplitProblem, isSplit, type ConeSpec } from "@/lib/develop/cone";
 import { derived } from "@/lib/geometry/exact-geometry";
 import { SketchSchema } from "@/lib/sketch/model";
 import { sketchProfile } from "@/lib/sketch/profile";
@@ -65,6 +66,22 @@ export async function collectPartListPlates(
         seen.add(part.id);
         ok++;
         text += `${label}: ${part.qty} pcs, elbow → confirm its ${spec.gores} segments in the list\n`;
+        continue;
+      }
+      // A split cone is one row too; its pieces are added when the person confirms them
+      const cg = part.geometry as { d1?: number; d2?: number; height?: number; around?: number; along?: number } | null;
+      if (part.partType === "CONE" && cg && isSplit(cg)) {
+        const mm = (v: number | undefined) => Math.round((v ?? 0) * 1e6) / 1e3;
+        const spec: ConeSpec = { d1: mm(cg.d1), d2: mm(cg.d2), h: mm(cg.height), around: cg.around ?? 1, along: cg.along ?? 1 };
+        const problem = coneSplitProblem(spec);
+        if (problem) { skipped.push(`${label}: ${problem}`); continue; }
+        const added = addManualPart([], { kind: "cone", d1: spec.d1, d2: spec.d2, h: spec.h }, { name: part.description, th: part.thicknessMm ?? 0, material: part.material ?? "", qty: part.qty }, cnt);
+        if ("error" in added) { skipped.push(`${label}: ${added.error}`); continue; }
+        const { shape: _whole, ...row } = added.groups[0];
+        gs = [...gs, { ...row, exact: true, partId: part.id, partRev: partRev(part), seg: { role: "parent", planId: `C${part.id}`, childIds: [], plan: { cone: spec } } }];
+        seen.add(part.id);
+        ok++;
+        text += `${label}: ${part.qty} pcs, split cone → confirm its ${spec.around * spec.along} pieces in the list\n`;
         continue;
       }
       // A curved plate (Arc) typed in the Part List has no DXF: its radius / width / angle give the real outline.

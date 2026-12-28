@@ -259,6 +259,16 @@ export function clearNest(data: unknown, kind: NestKind): unknown | null {
   };
 }
 
+type Placed = { sheets?: { items?: { gid?: number }[] }[] };
+
+/** Is any of these 2D rows (or a paired copy of one) on a sheet, in the current nest or a saved one? */
+export function isPlaced(data: unknown, ids: number[]): boolean {
+  const d = (data ?? {}) as { result?: Placed | null; savedNests?: { result?: Placed }[]; extra?: Row[] };
+  const wanted = new Set(ids);
+  for (const g of d.extra ?? []) if (isNum(g.cid) && wanted.has(g.cid) && isNum(g.id)) wanted.add(g.id);
+  return [d.result, ...(d.savedNests ?? []).map((n) => n.result)].some((r) => (r?.sheets ?? []).some((sh) => (sh.items ?? []).some((i) => isNum(i.gid) && wanted.has(i.gid))));
+}
+
 /**
  * The guarantee that a nest never shows anything but the Part List: a row taken from a part is kept only while its
  * stamp (`partRev`) equals the part's current one. Deleted or changed in ANY way -> the row goes, with the results,
@@ -274,7 +284,15 @@ export function dropStaleRows(data: unknown, kind: NestKind, revs: Map<string, s
   const stale = (rows as Row[]).filter(isStale);
   if (!stale.length && freshSaved.length === saved.length) return null;
   const ids = stale.flatMap((r) => (isNum(r.id) ? [r.id] : []));
-  const out = { ...(removeRows(d, kind, ids).data as Record<string, unknown>) };
+  const without = removeRows(d, kind, ids);
+  const out = { ...(without.data as Record<string, unknown>) };
+  // a row that is on no sheet (a part just added, say) leaves without taking the placements with it
+  const hasPlacements = !!(d.result as Placed | null | undefined)?.sheets?.some((sh) => sh.items?.length);
+  if (kind === "2D" && hasPlacements && !isPlaced(d, without.removed)) {
+    const result = d.result as { un?: number[] };
+    out.result = { ...result, ...(result.un ? { un: result.un.filter((id) => !without.removed.includes(id)) } : {}) };
+    out.resS = d.resS;
+  }
   const gone = new Set(stale.map((r) => r.partId));
   if (Array.isArray(out.importedIds)) out.importedIds = out.importedIds.filter((id) => !gone.has(id as string));
   if (kind === "2D" && Array.isArray(d.savedNests)) {

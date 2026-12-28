@@ -24,7 +24,8 @@ export const kindOfPartType = (partType: string): PartKind =>
 export interface ImportPlan {
   target: (kind: PartKind) => { drawingId: string; nextItemNo: () => number };
 }
-export type PrepareImport = (scope: ImportScope) => Promise<ImportPlan | null>;
+/** `resume`: the rest of a cut-off import - add only, never "replace" (that would delete the part already saved). */
+export type PrepareImport = (scope: ImportScope, opts?: { resume?: boolean }) => Promise<ImportPlan | null>;
 
 const LABEL: Record<ImportScope, string> = {
   all: "All parts (2D + 1D + accessories)",

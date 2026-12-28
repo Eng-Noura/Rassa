@@ -65,9 +65,10 @@ export function usePartListImport({
           setChecked(new Set());
         }
         if (ok || !replace) setG(gs);
-        if (ok) clearResults();
+        // parts that are only added leave the placements as they are; "replace" starts over
+        if (ok && replace) clearResults();
         if (auto) {
-          if (ok) toast.success(`${ok} plate(s) added from the Part List`, { description: "The nesting result was cleared — run the nest again." });
+          if (ok) toast.success(`${ok} plate(s) added from the Part List`, { description: "An existing nest is kept — choose Continue to place the new parts." });
           return;
         }
         setMsg((text + (skipped.length ? `\nSkipped:\n${skipped.join("\n")}` : "")).trim() || "Nothing to import.");

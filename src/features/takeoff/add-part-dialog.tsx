@@ -13,8 +13,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { buildDefaultAreaFormula, computeTakeoffPart, explainTakeoffPart } from "@/server/calc/takeoff";
 import { loopsToDxf } from "@/server/calc/dxf-out";
-import { buildManualShape, manualPartName, type ManualShape } from "@/features/nesting/nest-boost/engine";
-import { shapeToPart, type ShapeName } from "./parts-excel";
+import { buildManualShape, manualPartName, type ManualShape, cylCutHeight } from "@/features/nesting/nest-boost/engine";
+import { shapeToPart, type ShapeName, onMeanSurface } from "./parts-excel";
 import { useSteelSections } from "./use-steel-sections";
 import { isRodProfile } from "@/features/nesting/part-routing";
 import { areaPerMeterOf, weightPerMeterOf } from "@/features/nesting/report/profile-weight";
@@ -23,11 +23,17 @@ import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
 import type { Sketch } from "@/lib/sketch/model";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
+import { developMiter, meanDiameter, miterEdges } from "@/lib/develop/miter";
+import { cleanNestShape, nestShapeFromFormula } from "./nest-shape";
+import { formFromShape } from "./shape-form";
 import type { LibraryKey } from "./shape-catalog";
 import { elbowPieces, elbowPlate, elbowProblem, type ElbowShape } from "@/lib/develop/elbow";
+import { CONE_MAX_ALONG, CONE_MAX_AROUND, conePieces, coneSplitProblem, isSplit, type ConeSpec } from "@/lib/develop/cone";
+import { ShapeView3D } from "./shape-view-3d";
+import { sectionMesh } from "./section-mesh";
 import { DevelopmentPanel, type Pattern } from "./development-panel";
 import { GRADES, MATERIALS, splitMaterial } from "./material-grade";
-import { bend, loft, ring, tube, type Face } from "./shape-3d";
+import { bend, loft, ring, tube, type Face, cutCone } from "./shape-3d";
 import type { OneD, Stored } from "./shape-menu";
 import { usePersistentState } from "./use-persistent-state";
 import type { PartSide, PartType, TakeoffPartRow } from "./types";
@@ -51,7 +57,7 @@ const ArcIcon = () => <Svg><path d="M2.5 15C6 7 18 7 21.5 15l-4 1.5C15 12 9 12 6
 const SHAPE_ICONS: Record<LibraryKey, React.ReactNode> = {
   Elbow: <ElbowIcon />,
   Rectangle: <Square />, Triangle: <TriangleIcon />, Trapezoid: <TrapezoidIcon />, Circle: <CircleIcon />,
-  Cone: <ConeIcon />, Cylinder: <CylinderIcon />, "Cylinder part": <CylPartIcon />, Arc: <ArcIcon />,
+  Cone: <ConeIcon />, Cylinder: <CylinderIcon />, "Cylinder part": <CylPartIcon />, "Mitred cylinder": <CylPartIcon />, Arc: <ArcIcon />,
 };
 
 interface F {
@@ -62,6 +68,10 @@ interface F {
   length: string; width: string; a: string; b: string; angle: string; d1: string; d2: string; height: string; height2: string; radius: string;
   cpBy: "Chord" | "Arc" | "Angle" | "Slope"; cpCut: boolean; cpValue: string;
   hasHole: boolean; hole: string; cutouts: string;
+  /** Cone only: pieces around it and along its height ("1" = not cut). */
+  around: string; along: string;
+  /** cylinders: the diameter basis has no default */
+  basis: string; cutA: string; cutB: string; turn: string; seam: string;
   /** Rectangle only: cut it as a flat bar (1D) instead of nesting it on a sheet. */
   asBar: boolean;
   // 1D
@@ -75,7 +85,7 @@ interface F {
 const emptyForm = (itemNo: number, shape: F["shape"] = "Rectangle", kind1d: F["kind1d"] = "HOT_ROLLED"): F => ({
   itemNo: String(itemNo), description: "", material: "", qty: "1", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "", thk: "",
   shape, length: "", width: "", a: "", b: "", angle: "90", d1: "", d2: "", height: "", height2: "", radius: "",
-  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false,
+  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
   kind1d, profile: "", hrLength: "", kgPerM: "", paintPerM: "", od: "", pipeLength: "", unit: "pcs", unitWeight: "",
 });
 
@@ -97,10 +107,21 @@ function fromPart(part: TakeoffPartRow): { f: F; override: string | null } {
   };
   if (part.partType === "PLATE") {
     f.length = mmStr(g.length); f.width = mmStr(g.width); f.cutouts = str(g.cutoffFormula); f.asBar = g.nestAs === "1D";
-    customFormula();
-    f.shape = override !== null ? "Custom" : "Rectangle";
+    const outline = f.asBar ? null : cleanNestShape(g.nestShape) ?? nestShapeFromFormula(part.areaFormula ?? null, Number(g.width), Number(g.length));
+    const typed = outline && formFromShape(outline);
+    if (typed) {
+      Object.assign(f, { length: "", width: "", cutouts: "" }, typed);
+      // a formula that was edited by hand stays as typed
+      const made = build(f, "2D");
+      const stored = (part.areaFormula ?? "").trim();
+      if (stored && !("problem" in made) && stored !== made.body.areaFormula) override = stored;
+    } else {
+      customFormula();
+      f.shape = override !== null ? "Custom" : "Rectangle";
+    }
   } else if (part.partType === "CONE") {
     f.shape = "Cone"; f.d1 = mmStr(g.d1); f.d2 = mmStr(g.d2); f.height = mmStr(g.height);
+    f.around = str(g.around) || "1"; f.along = str(g.along) || "1";
     customFormula();
   } else if (part.partType === "PIPE") {
     f.kind1d = "PIPE"; f.od = mmStr(g.od); f.pipeLength = mmStr(g.length);
@@ -129,7 +150,7 @@ const NumInput = ({ value, onChange, placeholder, autoFocus, disabled }: { value
 );
 
 /** Shapes with no "round hole" box: a hole ticked on an earlier shape must not be taken off their area. */
-const NO_HOLE: ReadonlySet<F["shape"]> = new Set(["Custom", "Cone", "Cylinder", "Arc", "Cylinder part"]);
+const NO_HOLE: ReadonlySet<F["shape"]> = new Set(["Custom", "Cone", "Cylinder", "Arc", "Cylinder part", "Mitred cylinder"]);
 
 type Built = { body: { partType: PartType; thicknessMm: number | null; geometry: Record<string, unknown>; areaFormula: string | null }; name: string } | { problem: string };
 
@@ -140,12 +161,20 @@ function shapeInput(f: F): ShapeInput {
     height: nOrNull(f.height), height2: cut ? nOrNull(f.height2) : null, radius: nOrNull(f.radius), angle: nOrNull(f.angle),
     definedBy: f.cpBy === "Slope" && !cut ? "Chord" : f.cpBy, value: nOrNull(f.cpValue), rightTrap: false,
     hole: f.hasHole && !NO_HOLE.has(f.shape) ? nOrNull(f.hole) : null, cutouts: nOrNull(f.cutouts), areaOverride: null,
+    basis: f.basis, cutA: nOrNull(f.cutA), cutB: nOrNull(f.cutB), turn: nOrNull(f.turn), seam: nOrNull(f.seam),
   };
+}
+
+/** The cone and how it is cut (mm). An empty box means "not cut". */
+function coneSpec(f: F): ConeSpec {
+  const pieces = (v: string) => (v.trim() === "" ? 1 : Number(v));
+  return { d1: Number(f.d1), d2: f.d2.trim() === "" ? 0 : Number(f.d2), h: Number(f.height), around: pieces(f.around), along: pieces(f.along) };
 }
 
 /** The shape drawn in the side panel (only the outline: sizes in mm). */
 function toManual(f: F): ManualShape {
   const hole = f.hasHole ? nOrNaN(f.hole) : 0;
+  const mean = onMeanSurface(f.shape, nOrNull(f.thk) ?? 0, shapeInput(f));
   switch (f.shape) {
     case "Custom": return { kind: "rect", w: nOrNaN(f.length), h: nOrNaN(f.width) };
     case "Rectangle": return { kind: "rect", w: nOrNaN(f.length), h: nOrNaN(f.width), hole };
@@ -153,9 +182,10 @@ function toManual(f: F): ManualShape {
     case "Trapezoid": return { kind: "trapezoid", a: nOrNaN(f.a), b: nOrNaN(f.b), h: nOrNaN(f.height), hole };
     case "Circle": return { kind: "circle", d: nOrNaN(f.d1), hole };
     case "Cone": return { kind: "cone", d1: nOrNaN(f.d1), d2: f.d2.trim() === "" ? 0 : nOrNaN(f.d2), h: nOrNaN(f.height) };
-    case "Cylinder": return { kind: "cylinder", d: nOrNaN(f.d1), h: nOrNaN(f.height) };
+    case "Cylinder": return { kind: "cylinder", d: mean.d1 ?? NaN, h: nOrNaN(f.height) };
+    case "Mitred cylinder": return { kind: "miter", d: nOrNaN(f.d1), basis: f.basis as "mean", t: nOrNaN(f.thk), len: nOrNaN(f.height), a1: nOrNaN(f.cutA), a2: nOrNaN(f.cutB), turn: nOrNaN(f.turn), seam: nOrNaN(f.seam) };
     case "Cylinder part":
-      return { kind: "cylpart", r: nOrNaN(f.radius), h: nOrNaN(f.height), ...(f.cpCut ? { h2: nOrNaN(f.height2) } : {}), by: !f.cpCut && f.cpBy === "Slope" ? "chord" : (f.cpBy.toLowerCase() as "chord" | "arc" | "angle" | "slope"), v: nOrNaN(f.cpValue) };
+      return { kind: "cylpart", r: mean.radius ?? NaN, h: nOrNaN(f.height), ...(f.cpCut ? { h2: nOrNaN(f.height2) } : {}), by: !f.cpCut && f.cpBy === "Slope" ? "chord" : (f.cpBy.toLowerCase() as "chord" | "arc" | "angle" | "slope"), v: mean.value ?? NaN };
     case "Arc": return { kind: "arc", r: f.radius.trim() === "" ? 0 : nOrNaN(f.radius), w: nOrNaN(f.width), angle: nOrNaN(f.angle) };
   }
 }
@@ -163,14 +193,22 @@ function toManual(f: F): ManualShape {
 /** The solid for the 3D view (mm). Only a picture: no size is ever taken from it. */
 function meshOf(f: F, flat: [number, number][] | null): Face[] {
   const n = (v: string) => (Number(v) > 0 ? Number(v) : 0);
-  if (f.shape === "Cylinder") return n(f.d1) && n(f.height) ? loft(ring(n(f.d1) / 2, 0), ring(n(f.d1) / 2, n(f.height))) : [];
+  const mean = onMeanSurface(f.shape, Number(f.thk), shapeInput(f));
+  if (f.shape === "Cylinder") return mean.d1 && mean.d1 > 0 && n(f.height) ? loft(ring(mean.d1 / 2, 0), ring(mean.d1 / 2, n(f.height))) : [];
+  if (f.shape === "Mitred cylinder") {
+    const s = toManual(f);
+    if (s.kind !== "miter" || "error" in developMiter(s)) return [];
+    const dm = meanDiameter(s), circle = ring(dm / 2, 0, 64);
+    const edges = circle.map((_, i) => miterEdges(s, (Math.PI * dm * i) / 64));
+    return loft(circle.map(([x, , z], i) => [x, edges[i]!.bottom, z]), circle.map(([x, , z], i) => [x, edges[i]!.top, z]));
+  }
   if (f.shape === "Cone") return n(f.d1) && n(f.height) && n(f.d2) < n(f.d1) ? loft(ring(n(f.d1) / 2, 0), ring(n(f.d2) / 2, n(f.height))) : [];
   if (f.shape === "Cylinder part") {
-    const r = n(f.radius), h = n(f.height), h2 = f.cpCut ? n(f.height2) : h;
+    const r = mean.radius && mean.radius > 0 ? mean.radius : 0, h = n(f.height), h2 = f.cpCut ? n(f.height2) : h;
     if (!flat || !r || !h || !h2) return [];
     const length = Math.max(...flat.map((p) => p[0])) - Math.min(...flat.map((p) => p[0]));
     const bottom = ring(r, 0, 32, length / r);
-    return loft(bottom, bottom.map(([x, , z], i) => [x, h + ((h2 - h) * i) / 32, z]));
+    return loft(bottom, bottom.map(([x, , z], i) => [x, h === h2 ? h : cylCutHeight((length * i) / 32, length, r, h, h2), z]));
   }
   // a flat plate: its outline, lying flat
   return flat ? [flat.map(([x, y]) => [x, 0, -y])] : [];
@@ -180,6 +218,7 @@ function build(f: F, tab: Tab): Built {
   const qty = Number(f.qty);
   if (!(qty >= 1)) return { problem: "Quantity must be 1 or more." };
   if (tab === "2D") {
+    if ((f.shape === "Cylinder" || f.shape === "Cylinder part") && !f.basis) return { problem: `Choose whether the ${f.shape === "Cylinder" ? "diameter" : "radius"} is inside, outside or mean.` };
     const cutRaw = f.cutouts.trim();
     const cutIsFormula = cutRaw !== "" && !Number.isFinite(Number(cutRaw)); // e.g. PI()*0.15^2
     let name: string = f.shape;
@@ -194,6 +233,11 @@ function build(f: F, tab: Tab): Built {
     if (cutIsFormula && f.shape !== "Rectangle") return { problem: "Type the cut-outs as a number (m²) — a formula works for a Rectangle only." };
     const r = shapeToPart(f.shape, nOrNull(f.thk), shapeInput(f));
     if (r.problem !== undefined) return { problem: r.problem };
+    if (f.shape === "Cone" && isSplit(coneSpec(f))) {
+      const split = coneSpec(f), bad = coneSplitProblem(split);
+      if (bad) return { problem: bad };
+      r.body.geometry = { ...r.body.geometry, around: split.around, along: split.along };
+    }
     if (cutIsFormula) {
       const have = (r.body.geometry.cutoffFormula as string | null) || "";
       r.body.geometry = { ...r.body.geometry, cutoffFormula: [have, cutRaw].filter(Boolean).join("+") };
@@ -352,7 +396,7 @@ export function AddPartDialog({
     if (tab !== "2D") return null;
     try { return buildManualShape(toManual(f)); } catch { return null; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, f.shape, f.length, f.width, f.a, f.b, f.angle, f.d1, f.d2, f.height, f.height2, f.radius, f.cpBy, f.cpCut, f.cpValue, f.hasHole, f.hole]);
+  }, [tab, f.shape, f.length, f.width, f.a, f.b, f.angle, f.d1, f.d2, f.height, f.height2, f.radius, f.cpBy, f.cpCut, f.cpValue, f.hasHole, f.hole, f.basis, f.cutA, f.cutB, f.turn, f.seam, f.thk]);
 
   async function save(keepOpen: boolean) {
     if ("problem" in built) { toast.error(built.problem); return; }
@@ -374,7 +418,10 @@ export function AddPartDialog({
     // Shapes drawn from sizes (arc, cone, triangle, ...) are stored with their outline as a DXF, so "Send to Nesting" can nest them.
     // A plain rectangle needs none (it is nested from its size).
     let dxfFailed = false;
-    if (tab === "2D" && f.shape !== "Rectangle" && f.shape !== "Custom" && geo && !("error" in geo) && geo.outer.length >= 3) {
+    // an unchanged shape keeps the DXF it has, which may be one that was uploaded by hand
+    const sameOutline = !!editing?.dxf && JSON.stringify(toManual(f)) === JSON.stringify(toManual(fromPart(editing).f));
+    // a split cone is nested from its sizes and split, so it takes no DXF
+    if (tab === "2D" && !sameOutline && !(f.shape === "Cone" && isSplit(coneSpec(f))) && f.shape !== "Rectangle" && f.shape !== "Custom" && geo && !("error" in geo) && geo.outer.length >= 3) {
       try {
         const saved = editing ? { id: editing.id } : ((await res.json()) as { id?: string });
         if (!saved.id) throw new Error("no id");
@@ -433,7 +480,12 @@ export function AddPartDialog({
     onOpenChange(false);
   }
 
-  const patterns: Pattern[] = showElbow
+  // a split cone shows one pattern per band instead of the whole flat pattern
+  const spec3d = tab === "2D" && !showElbow && f.shape === "Cone" && isSplit(coneSpec(f)) ? coneSpec(f) : null;
+  const bands = spec3d ? conePieces(spec3d) : [];
+  const patterns: Pattern[] = bands.length
+    ? bands.map((b) => ({ name: b.name, note: `${b.name} × ${b.count}${b.name === "B1" && bands.length > 1 ? " (bottom)" : ""}, ${(b.areaMm2 / 1e6).toFixed(3)} m² each`, outer: b.outline, holes: [] }))
+    : showElbow
     ? pieces.map((g) => ({ name: g.name, note: `${g.name}, ${g.kind} segment, seam at ${g.seam}`, outer: g.outline, holes: [] }))
     : geo && !("error" in geo) ? [{ name: "flat", note: `Net flat area ${(geo.area / 1e6).toFixed(3)} m² per piece`, outer: geo.outer, holes: geo.holes }] : [];
   const emptyNote = showElbow ? (elbow.od || elbow.thk || elbow.radius ? elbowError : "Type the sizes to see each segment.")
@@ -441,6 +493,8 @@ export function AddPartDialog({
   let mesh: Face[] = [];
   if (showElbow) { if (pieces.length) mesh = tube(bend(spec.radius, spec.angle, (spec.gores - 1) * 2).filter((_, i, a) => i === 0 || i === a.length - 1 || i % 2 === 1), spec.od / 2); }
   else if (tab === "2D") mesh = meshOf(f, patterns[0]?.outer ?? null);
+  let cuts: Face[] | undefined;
+  if (spec3d && bands.length) ({ faces: mesh, lines: cuts } = cutCone(spec3d.d1 / 2, spec3d.d2 / 2, spec3d.h, spec3d.around, spec3d.along));
 
   function pickShape(k: LibraryKey) {
     setOneD(null);
@@ -582,7 +636,8 @@ export function AddPartDialog({
             This plate has its own area formula (shown below), so it is kept as it is. Pick a shape to work its area out from sizes instead.
           </p>
         )}
-        {tab === "1D" && (
+        {/* with the library on the left, Profiles / Pipes there already choose between the two */}
+        {tab === "1D" && baseTab !== "2D" && (
           <div className="grid grid-cols-2 gap-2">
             <Button type="button" variant={f.kind1d === "HOT_ROLLED" ? "default" : "outline"} onClick={() => set("kind1d", "HOT_ROLLED")}>Hot rolled section</Button>
             <Button type="button" variant={f.kind1d === "PIPE" ? "default" : "outline"} onClick={() => set("kind1d", "PIPE")}>Pipe</Button>
@@ -601,6 +656,7 @@ export function AddPartDialog({
               <ShapeLibrary
                 selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS} hide={editing && !elbowOn ? "Elbow" : undefined}
                 onPick={pickShape} onOpen1d={editing ? undefined : openOneD}
+                sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
                 favorites={favorites} recent={recent} templates={editing ? [] : templates}
                 onStar={(k) => setFavorites((l) => (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]))}
@@ -609,9 +665,14 @@ export function AddPartDialog({
             </div>
           )}
           <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1")}>
+            {tab === "1D" && baseTab === "2D" && (f.kind1d === "PIPE" || sections.find(f.profile)) && (
+              <div className="rounded-lg border border-border bg-secondary/40">
+                <ShapeView3D faces={sectionMesh(f.kind1d === "PIPE" ? "CHS" : sections.find(f.profile)!.family)} spin label="3D preview of the section, drag to turn" className="h-48 w-full p-3" />
+              </div>
+            )}
             {tab === "2D" && (
               <DevelopmentPanel
-                patterns={patterns} empty={emptyNote} mesh={mesh}
+                patterns={patterns} empty={emptyNote} mesh={mesh} lines={cuts}
                 onDraw={canDraw ? () => { setMode("draw"); setDrawn(true); } : undefined}
                 onClear={() => { if (showElbow) setElbow(emptyElbow); else setF((p) => ({ ...emptyForm(Number(p.itemNo), p.shape, p.kind1d), material: p.material })); }}
                 onUndo={!showElbow && past.i > 0 ? () => step(-1) : undefined}
@@ -676,6 +737,15 @@ export function AddPartDialog({
                   <Field label="Height (mm)"><NumInput value={f.height} onChange={(v) => set("height", v)} /></Field>
                 </div>
                 <p className="text-xs text-muted-foreground">The cone is worked out <b>flattened</b> (unrolled): a circle sector, or a ring sector if the top Ø is more than 0.</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Pieces around (cuts from the apex)"><Input type="number" min={1} max={CONE_MAX_AROUND} step={1} value={f.around} onChange={(e) => set("around", e.target.value)} /></Field>
+                  <Field label="Pieces along the height (cuts round the cone)"><Input type="number" min={1} max={CONE_MAX_ALONG} step={1} value={f.along} onChange={(e) => set("along", e.target.value)} /></Field>
+                </div>
+                {bands.length > 0 && spec3d && (
+                  <p className="text-xs text-muted-foreground">
+                    {spec3d.around * spec3d.along} pieces per cone, cut at equal steps of the height. Still one part here; confirm the pieces in 2D Nesting. No weld or bend allowance.
+                  </p>
+                )}
               </>
             )}
             {tab === "2D" && f.shape === "Cylinder" && (
@@ -684,7 +754,15 @@ export function AddPartDialog({
                   <Field label="Diameter Ø (mm)"><NumInput autoFocus value={f.d1} onChange={(v) => set("d1", v)} /></Field>
                   <Field label="Height (mm)"><NumInput value={f.height} onChange={(v) => set("height", v)} /></Field>
                 </div>
-                <p className="text-xs text-muted-foreground">The cylinder is worked out <b>flattened</b>: a rectangle π × Ø long. Type the mean (neutral-line) Ø if the thickness matters.</p>
+                <Field label="The diameter is">
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={f.basis} onChange={(e) => set("basis", e.target.value)}>
+                      <option value="">Choose…</option>
+                      <option value="inside">Inside</option>
+                      <option value="outside">Outside</option>
+                      <option value="mean">Mean</option>
+                    </select>
+                </Field>
+                <p className="text-xs text-muted-foreground">The cylinder is worked out <b>flattened</b>: a rectangle π × mean Ø long.</p>
               </>
             )}
             {tab === "2D" && f.shape === "Cylinder part" && (
@@ -693,6 +771,14 @@ export function AddPartDialog({
                   <Field label="Radius R (mm)"><NumInput autoFocus value={f.radius} onChange={(v) => set("radius", v)} /></Field>
                   <Field label={f.cpCut ? "Height – left end (mm)" : "Height (mm)"}><NumInput value={f.height} onChange={(v) => set("height", v)} /></Field>
                 </div>
+                <Field label="The radius is (chord and arc are read on the same surface)">
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={f.basis} onChange={(e) => set("basis", e.target.value)}>
+                      <option value="">Choose…</option>
+                      <option value="inside">Inside</option>
+                      <option value="outside">Outside</option>
+                      <option value="mean">Mean</option>
+                    </select>
+                </Field>
                 <label className="flex cursor-pointer items-center gap-2 text-sm">
                   <Checkbox checked={f.cpCut} onCheckedChange={(v) => setF((p) => ({ ...p, cpCut: v === true, cpBy: v !== true && p.cpBy === "Slope" ? "Chord" : p.cpBy }))} />
                   Cut off at an angle (one end taller than the other)
@@ -704,13 +790,36 @@ export function AddPartDialog({
                       <option value="Chord">Chord length (straight across)</option>
                       <option value="Arc">Arc length (along the curve)</option>
                       <option value="Angle">Angle around the cylinder (°)</option>
-                      {f.cpCut && <option value="Slope">Cut angle in the flat pattern (°)</option>}
+                      {f.cpCut && <option value="Slope">Angle of the line between the ends, flat (°)</option>}
                     </select>
                   </Field>
                   <Field label={f.cpBy === "Angle" ? "Angle (°)" : f.cpBy === "Slope" ? "Cut angle (°)" : f.cpBy === "Arc" ? "Arc length (mm)" : "Chord (mm)"}>
                     <NumInput value={f.cpValue} onChange={(v) => set("cpValue", v)} />
                   </Field>
                 </div>
+              </>
+            )}
+            {tab === "2D" && f.shape === "Mitred cylinder" && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Diameter Ø (mm)"><NumInput autoFocus value={f.d1} onChange={(v) => set("d1", v)} /></Field>
+                  <Field label="The diameter is">
+                    <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={f.basis} onChange={(e) => set("basis", e.target.value)}>
+                      <option value="">Choose…</option>
+                      <option value="inside">Inside</option>
+                      <option value="outside">Outside</option>
+                      <option value="mean">Mean</option>
+                    </select>
+                  </Field>
+                </div>
+                <Field label="Length on the centre line (mm)"><NumInput value={f.height} onChange={(v) => set("height", v)} /></Field>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Cut angle, end A (°)"><NumInput value={f.cutA} onChange={(v) => set("cutA", v)} /></Field>
+                  <Field label="Cut angle, end B (°)"><NumInput value={f.cutB} onChange={(v) => set("cutB", v)} /></Field>
+                  <Field label="Turn of end B (°)"><NumInput value={f.turn} onChange={(v) => set("turn", v)} /></Field>
+                  <Field label="Seam position (°)"><NumInput value={f.seam} onChange={(v) => set("seam", v)} /></Field>
+                </div>
+                <p className="text-xs text-muted-foreground">Angles are from a square cut (0 = square). Turn 0 puts both short sides on one line, 180 makes equal cuts parallel. The seam is measured from the short side of end A. The pattern is on the neutral surface: no bend allowance or weld preparation.</p>
               </>
             )}
             {tab === "2D" && f.shape === "Arc" && (

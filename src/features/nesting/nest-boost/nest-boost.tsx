@@ -2,7 +2,7 @@
 import * as React from "react";
 import { useImportMode } from "../import-mode-dialog";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { Sparkles, Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { useTakeoffProject } from "@/features/takeoff/project-context";
 import { Button } from "@/components/ui/button";
@@ -26,6 +26,8 @@ import { SegmentTool } from "../segmentation/segment-tool";
 import { childrenOf, commitSegmentation, expandRemoval, patchGroup, removeSegmentation } from "../segmentation/commit";
 import type { Plan } from "../segmentation/planner";
 import { confirmElbow, elbowOf, elbowUnconfirmed } from "../segmentation/elbow-segments";
+import { coneOf, confirmCone, coneUnconfirmed } from "../segmentation/cone-segments";
+import { conePieces } from "@/lib/develop/cone";
 import { elbowPieces } from "@/lib/develop/elbow";
 import { DevelopmentPreview } from "@/features/takeoff/development-preview";
 import { decodeSnapshot, encodeSnapshot } from "./persist";
@@ -64,6 +66,8 @@ type Sel,type Settings
 } from "./engine";
 import { copyGroup } from "./duplicate";
 import { lotSettingsOf, syncSheetLots } from "./nest-helpers";
+import { deepNest } from "./deep-nest";
+import { sparrowSolver } from "./hooks/sparrow-solver";
 import { selectCls, Field } from "./components/field";
 import { SheetSourcesPanel } from "./components/sheet-sources-panel";
 import { PartThumb } from "./components/part-thumbs";
@@ -505,6 +509,16 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     toast.success("Segments added under the elbow — run the nest.");
   };
 
+  // the same for a split cone
+  const [coneId, setConeId] = React.useState<number | null>(null);
+  const coneRow = groups.find((g) => g.id === coneId);
+  const approveCone = () => {
+    if (coneId === null) return;
+    setG(confirmCone(groupsRef.current, coneId, counters.current));
+    setConeId(null);
+    toast.success("Pieces added under the cone — run the nest.");
+  };
+
   /** "Approve" in the Segment dialog: the pieces become parts of the nest, the original stays as "Segmented". */
   const approveSegmentation = (parent: Group, plan: Plan) => {
     const r = commitSegmentation({ groups: groupsRef.current, parentId: parent.id, plan, counters: counters.current });
@@ -812,6 +826,52 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       setResult(res);
     }
     setRunning(false);
+  }
+
+  /** Tries to beat the nest on screen for the non-rectangular parts; the current sheets stay wherever it cannot. */
+  async function strongOptimise() {
+    const base = resultRef.current;
+    if (running || !base || !resS) return;
+    const my = ++runRef.current;
+    stopRef.current = false;
+    selRef.current = null;
+    bump();
+    setRunning(true);
+    setStatus("Strong optimise: starting…");
+    setProgress(0);
+    const stopped = () => stopRef.current || my !== runRef.current;
+    const solver = sparrowSolver(stopped);
+    try {
+      const out = await deepNest(base, {
+        S: resS,
+        groups: groupsRef.current,
+        lotSettings: lotSettingsOf(cfg),
+        solve: solver.solve,
+        shouldStop: stopped,
+        onStatus: setStatus,
+        onProgress: setProgress,
+      });
+      if (my !== runRef.current) return;
+      if (out.improved) {
+        setActiveNestId(null);
+        setResult(out.result);
+        const text = out.after < out.before ? `${out.before} → ${out.after} sheets` : "a longer piece left over";
+        setStatus(`Strong optimise: ${text}.`);
+        toast.success(`Strong optimise: ${text}.`, { action: { label: "Undo", onClick: () => setResult(base) } });
+      } else if (out.error) {
+        setStatus(`Strong optimise could not run, the nest is unchanged. (${out.error.split("\n")[0]})`);
+        toast.error("Strong optimise could not run.");
+      } else {
+        setStatus(
+          out.tried
+            ? "Strong optimise found nothing better: the nest is unchanged."
+            : "Strong optimise needs at least two sheets of one thickness with non-rectangular parts, and a spacing of 1 mm or more.",
+        );
+      }
+    } finally {
+      solver.close();
+      if (my === runRef.current) setRunning(false);
+    }
   }
 
   /** Is there a nest on screen whose sheet size / edge margin the next parts must keep? */
@@ -1393,7 +1453,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               <Scissors /> {elbowUnconfirmed(g) ? "Confirm segments" : "View segments"}
             </DropdownMenuItem>
           )}
-          {isParent && !elbowOf(g) && (
+          {coneOf(g) && (
+            <DropdownMenuItem onSelect={() => setConeId(g.id)}>
+              <Scissors /> {coneUnconfirmed(g) ? "Confirm pieces" : "View pieces"}
+            </DropdownMenuItem>
+          )}
+          {isParent && !elbowOf(g) && !coneOf(g) && (
             <>
               <DropdownMenuItem onSelect={() => setSegGroup(g)}>
                 <Scissors /> Edit segmentation
@@ -1443,6 +1508,13 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       return (
         <button type="button" onClick={() => setElbowId(g.id)} className="mt-0.5 inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 underline dark:bg-amber-950/40 dark:text-amber-200">
           CONFIRM {elbowOf(g)!.gores} SEGMENTS
+        </button>
+      );
+    }
+    if (coneUnconfirmed(g)) {
+      return (
+        <button type="button" onClick={() => setConeId(g.id)} className="mt-0.5 inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 underline dark:bg-amber-950/40 dark:text-amber-200">
+          CONFIRM {coneOf(g)!.around * coneOf(g)!.along} PIECES
         </button>
       );
     }
@@ -1590,6 +1662,15 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   Stop
                 </Button>
               </div>
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() => void strongOptimise()}
+                disabled={running || !result?.sheets.length || !!result.manual}
+                title={result?.manual ? "Not available after manual changes: it would replace your arrangement" : "Slower second pass for non-rectangular parts. It keeps the current sheets unless it does better."}
+              >
+                <Sparkles /> Strong optimise
+              </Button>
               <Button variant="outline" className="w-full" onClick={exportDxf} disabled={!canExport}>
                 <Download /> Export DXF
               </Button>
@@ -2414,6 +2495,31 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       <NestThicknessDialog fileImport={fileImport} />
 
       <ImportReviewDialog fileImport={fileImport} />
+
+      <Dialog open={!!coneRow} onOpenChange={(v) => !v && setConeId(null)}>
+        <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
+          {coneRow && coneOf(coneRow) && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{coneRow.name}: pieces</DialogTitle>
+                <DialogDescription>Ø{coneOf(coneRow)!.d1} / Ø{coneOf(coneRow)!.d2} × {coneOf(coneRow)!.h} mm, {coneOf(coneRow)!.around} around × {coneOf(coneRow)!.along} along the height. B1 is at the bottom. No weld or bend allowance.</DialogDescription>
+              </DialogHeader>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {conePieces(coneOf(coneRow)!).map((p) => (
+                  <figure key={p.name} className="rounded-md border border-border p-2 text-center text-xs">
+                    <DevelopmentPreview geo={{ outer: p.outline, holes: [] }} />
+                    <figcaption>{p.name}, × {coneRow.qty * p.count}</figcaption>
+                  </figure>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="secondary" onClick={() => setConeId(null)}>Close</Button>
+                {coneUnconfirmed(coneRow) && <Button onClick={approveCone}>Confirm pieces</Button>}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!elbowRow} onOpenChange={(v) => !v && setElbowId(null)}>
         <DialogContent className="max-w-3xl">

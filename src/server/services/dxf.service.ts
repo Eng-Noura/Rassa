@@ -7,7 +7,7 @@ import { parseDxf } from "@/server/calc/dxf";
 import { geometryDxfInfo, plateExtents } from "@/server/calc/part-geometry";
 import { logActivity, logPartEvents } from "./activity-log.service";
 import { trackPartChange, undoLabel } from "./part-undo.service";
-import { resetNests } from "./nest-link.service";
+import { resetNests, resetNestsIfPlaced } from "./nest-link.service";
 
 // Files are stored in Vercel Blob (serverless functions cannot write to disk). A stored file is never removed here:
 // the Trash and Undo keep references to it, so that a restored part gets its DXF back.
@@ -21,6 +21,8 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
   const part = await findPart(takeoffPartId);
   if (!part) throw new Error("Part not found");
   if (part.partType !== "PLATE" && part.partType !== "CONE") throw new Error("A DXF can only be attached to a plate or a cone.");
+
+  if ((part.geometry?.shapeParams as { coneSplit?: unknown } | null)?.coneSplit) throw new Error("This cone is split into pieces. Set both splits to 1 before attaching a DXF.");
 
   const bytes = Buffer.from(await file.arrayBuffer());
   const result = parseDxf(bytes.toString("utf-8"));
@@ -63,7 +65,7 @@ export async function saveAndParseDxf(takeoffPartId: string, file: File, userId:
     }),
   );
 
-  await resetNests(projectId, userId);
+  await resetNestsIfPlaced(projectId, part.id, userId);
   await logActivity({ userId, action: "CREATE", entity: "PART_DXF", entityId: part.id, detail: `${file.name} on part ${part.description}` });
   await logPartEvents(userId, projectId, [{ partId: part.id, action: "UPDATE", detail: `"${part.description}": DXF file ${replaced ? "replaced" : "added"}: ${file.name}` }]);
 

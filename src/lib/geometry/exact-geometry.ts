@@ -1,6 +1,7 @@
 // The one exact geometry model (lines + true arcs, with holes), mm. Built on the segmentation kernel, which owns the
 // area, bounds and polygon functions. This file adds: the stored form (versioned), validation, the typed Part List
 // shapes as exact regions, and the polygons / extents the database and the Nesting Engine need. Pure.
+import { buildManualShape } from "@/features/nesting/nest-boost/engine";
 import { z } from "zod";
 import { circleLoop, flattenLoop, loopArea, loopBBox, normalizeRegion, polygonLoop, regionArea } from "@/features/nesting/segmentation/geometry";
 import type { Edge, Loop, Pt, Region } from "@/features/nesting/segmentation/types";
@@ -211,6 +212,11 @@ export function regionFromShape(s: NestShape): Region {
     const [x0, y0] = loopBBox(outer);
     const move = (p: Pt): Pt => [p[0] - x0, p[1] - y0];
     outer = outer.map((e) => ({ a: move(e.a), b: move(e.b), ...(e.arc ? { arc: { ...e.arc, c: move(e.arc.c) } } : {}) }));
+  } else if (s.kind === "cylpart" || s.kind === "cylinder" || s.kind === "miter") {
+    // the cut edge is a sine curve, which a Region cannot hold exactly: it is the same polyline that nesting cuts
+    const built = buildManualShape(s);
+    if ("error" in built) throw new GeometryError([built.error]);
+    outer = polygonLoop(built.outer);
   } else {
     let pts: Pt[];
     if (s.kind === "trapezoid") {

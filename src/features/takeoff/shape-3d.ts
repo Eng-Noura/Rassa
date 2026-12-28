@@ -10,6 +10,28 @@ export const rect = (w: number, d: number, y: number, n = 32, dx = 0): V[] =>
   ring(1, y, n).map(([x, , z]) => { const k = Math.max(Math.abs(x), Math.abs(z)); return [dx + (x / k) * (w / 2), y, (z / k) * (d / 2)]; });
 export const loft = (a: V[], b: V[]): Face[] => a.slice(1).map((p, i) => [a[i], p, b[i + 1], b[i]]);
 
+/**
+ * A cone with the cut lines of its pieces. The surface is built in small faces whose edges fall on the cuts, so that the
+ * renderer can hide the lines on the far side. A "line" is a two-point face.
+ */
+export function cutCone(r1: number, r2: number, h: number, around: number, along: number): { faces: Face[]; lines: Face[] } {
+  const n = around * Math.ceil(48 / around), perBand = Math.ceil(12 / along), rows = along * perBand;
+  const rings = Array.from({ length: rows + 1 }, (_, j) => ring(r1 + ((r2 - r1) * j) / rows, (h * j) / rows, n));
+  const faces = rings.slice(1).flatMap((b, j) => loft(rings[j], b));
+  const lines: Face[] = [];
+  for (let band = 1; band < along; band++) {
+    const c = rings[band * perBand];
+    for (let i = 0; i < n; i++) lines.push([c[i], c[i + 1]]);
+  }
+  if (around > 1) {
+    for (let k = 0; k < around; k++) {
+      const i = (k * n) / around;
+      for (let j = 0; j < rows; j++) lines.push([rings[j][i], rings[j + 1][i]]);
+    }
+  }
+  return { faces, lines };
+}
+
 /** A round pipe along a path lying in the x-y plane. */
 export function tube(path: [number, number][], r: number, n = 24): Face[] {
   const rings = path.map((p, i) => {

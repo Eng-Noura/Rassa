@@ -3,7 +3,7 @@ import { CATEGORIES, LIBRARY, categoryOf, libraryShapes } from "./shape-catalog"
 
 describe("shape library", () => {
   it("offers every By Dimensions shape and the elbow once", () => {
-    expect(LIBRARY.map((s) => s.shape).sort()).toEqual(["Arc", "Circle", "Cone", "Cylinder", "Cylinder part", "Elbow", "Rectangle", "Trapezoid", "Triangle"]);
+    expect(LIBRARY.map((s) => s.shape).sort()).toEqual(["Arc", "Circle", "Cone", "Cylinder", "Cylinder part", "Elbow", "Mitred cylinder", "Rectangle", "Trapezoid", "Triangle"]);
   });
   it("has no empty category", () => {
     for (const c of CATEGORIES) expect(libraryShapes(c.id, "").length).toBeGreaterThan(0);

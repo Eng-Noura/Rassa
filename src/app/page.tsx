@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-// Root URL → project list. Logged-out visitors are sent to /login by src/proxy.ts.
+// The site root has no screen of its own: signed-out visitors are sent to /login by the proxy.
 export default function Home() {
   redirect("/projects");
 }

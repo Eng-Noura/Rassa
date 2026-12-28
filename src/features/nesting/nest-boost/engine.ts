@@ -1,6 +1,7 @@
 // Nest Boost engine — DXF parsing, part separation and grid-based sheet nesting.
+import { developMiter, type MiterShape } from "@/lib/develop/miter";
 import { tidyPack } from "./tidy";
-import { UNIT, boxesClear, cellSpan, isRect, type Box } from "./exact-rect";
+import { UNIT, boxesClear, cellSpan, isRect, partsClear, type Box } from "./exact-rect";
 // Pure client-side code (uses Path2D / canvas), no server or database involved.
 
 export type Pt = [number, number];
@@ -16,6 +17,8 @@ export interface SegInfo {
   planId: string;
   /** child: id of the original part. */
   parentId?: number;
+  /** child: how many of this piece one original needs (not set = 1). */
+  perParent?: number;
   /** child: id of the piece inside the plan, e.g. "S01" or "S02a". */
   segId?: string;
   /** child: number shown in the list, "<original #>-<piece no>", e.g. "1-2". */
@@ -839,6 +842,7 @@ export function mergeDuplicateGroups(groups: Group[], ids: Set<number>): { group
 
 /** A part described by its dimensions (mm). `hole` = diameter of one round hole in the middle (omit / 0 = solid part). */
 export type ManualShape =
+  | MiterShape
   | { kind: "rect"; w: number; h: number; hole?: number }
   /** Two sides (a along the bottom, b at `angle` degrees from it) and the angle between them. The hole sits at the incircle centre. */
   | { kind: "triangle"; a: number; b: number; angle: number; hole?: number }
@@ -865,8 +869,8 @@ export type ManualShape =
    * `angle` (°), the `arc` length or the `chord` (`by`, with the number in `v`). The part is the FLAT PATTERN: a rectangle
    * (arc length) × h. Type the mean (neutral-line) radius when the thickness matters.
    * `h2` (optional) = the piece is CUT OFF at a slant: `h` is the height at the left end, `h2` at the right end, so the flat
-   * pattern is a right trapezoid. With `by: "slope"`, `v` is the angle (°) of the slanted edge in the flat pattern and the
-   * length follows from the two heights: (h2 − h) / tan(v).
+   * pattern has a curved top edge (see `cylCutHeight`). With `by: "slope"`, `v` is the angle (°) of the straight line between
+   * the two ends of that edge in the flat pattern, and the length follows from the two heights: (h2 − h) / tan(v).
    */
   | { kind: "cylpart"; r: number; h: number; h2?: number; by: "angle" | "arc" | "chord" | "slope"; v: number; hole?: number };
 
@@ -960,6 +964,32 @@ export function cylPartFlat(s: Extract<ManualShape, { kind: "cylpart" }>): { len
 }
 const okInfo = (x: ReturnType<typeof cylPartInfo>) => ("error" in x ? null : x);
 
+/** Largest distance (mm) between the true curved edge of a cut cylinder part and the polyline drawn for it. */
+export const CYL_CUT_TOLERANCE_MM = 0.1;
+
+/**
+ * The cut edge of a piece of cylinder sliced by a flat plane, unrolled: the height at distance `x` along a flat length `len`.
+ * `h` / `h2` are the heights at the two ends. Two heights do not fix a plane on their own: the plane is taken square to the
+ * front view (seen facing the chord, the cut is a straight line from h to h2).
+ */
+export function cylCutHeight(x: number, len: number, r: number, h: number, h2: number): number {
+  return (h + h2) / 2 + ((h2 - h) * Math.sin((x - len / 2) / r)) / (2 * Math.sin(len / (2 * r)));
+}
+
+/** Points of that edge from x = 0 to x = len, with the highest and lowest points of the curve included exactly. */
+function cylCutEdge(len: number, r: number, h: number, h2: number): Pt[] {
+  const amplitude = Math.abs(h2 - h) / (2 * Math.sin(len / (2 * r)));
+  // the sag of a chord of length dx is at most dx² · amplitude / (8 r²)
+  const step = amplitude > 0 ? r * Math.sqrt((8 * CYL_CUT_TOLERANCE_MM) / amplitude) : len;
+  const n = Math.max(amplitude > 0 ? 8 : 1, Math.ceil(len / step));
+  const xs = Array.from({ length: n + 1 }, (_, i) => (len * i) / n);
+  for (const turn of [-Math.PI / 2, Math.PI / 2]) {
+    const x = len / 2 + turn * r;
+    if (amplitude > 0 && x > 0 && x < len) xs.push(x);
+  }
+  return xs.sort((a, b) => a - b).map((x): Pt => [x, cylCutHeight(x, len, r, h, h2)]);
+}
+
 /** Outline (+ hole) of a typed-in part, moved to 0,0 like every other part; or a message saying what is wrong with the numbers. */
 export function buildManualShape(s: ManualShape): ManualGeometry | { error: string } {
   const ok = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n > 0;
@@ -976,13 +1006,20 @@ export function buildManualShape(s: ManualShape): ManualGeometry | { error: stri
     if ("error" in f) return f;
     if (s.h2 === undefined || Number.isNaN(s.h2)) return buildManualShape({ kind: "rect", w: f.len, h: s.h });
     if (!ok(s.h2)) return { error: "Enter the height at the other end (greater than 0)." };
-    const outer: Pt[] = [[0, 0], [f.len, 0], [f.len, s.h2], [0, s.h]];
+    const edge = cylCutEdge(f.len, s.r, s.h, s.h2);
+    const heights = edge.map((q) => q[1]);
+    if (!(Math.min(...heights) > 0)) return { error: "The cut goes below the bottom edge: with this angle, use heights that are closer together." };
+    const outer: Pt[] = [[0, 0], [f.len, 0], ...edge.reverse()];
     if (Math.abs(area(outer)) < 1) return { error: "This piece is too thin / too small." };
-    return { outer, holes: [], w: f.len, h: Math.max(s.h, s.h2), area: Math.abs(area(outer)), per: per(outer) };
+    return { outer, holes: [], w: f.len, h: Math.max(...heights), area: Math.abs(area(outer)), per: per(outer) };
   } else if (s.kind === "cylinder") {
     if (hole) return { error: "A cylinder has no hole option — untick the hole." };
     if (!ok(s.d) || !ok(s.h)) return { error: "Enter the diameter and the height (greater than 0)." };
     return buildManualShape({ kind: "rect", w: Math.PI * s.d, h: s.h });
+  } else if (s.kind === "miter") {
+    const m = developMiter(s);
+    if ("error" in m) return { error: m.error };
+    return { outer: m.outline, holes: [], w: m.width, h: m.height, area: Math.abs(area(m.outline)), per: per(m.outline) };
   } else if (s.kind === "arc") {
     if (hole) return { error: "An arc has no hole option — untick the hole." };
     if (!(Number.isFinite(s.r) && s.r >= 0)) return { error: "The inner radius cannot be negative (0 = a pie slice)." };
@@ -1107,6 +1144,7 @@ export function manualPartName(s: ManualShape): string {
     return `Cylinder part R${fmtMm(s.r)} ${"error" in f ? "" : `${fmtMm(f.info.angle)}° `}×${hh}`.replace("  ", " ");
   }
   if (s.kind === "cylinder") return `Cylinder flat Ø${fmtMm(s.d)}×${fmtMm(s.h)}`;
+  if (s.kind === "miter") return `Cut cylinder Ø${fmtMm(s.d)} L${fmtMm(s.len)} ${fmtMm(s.a1)}°/${fmtMm(s.a2)}°`;
   if (s.kind === "arc") return `Arc R${fmtMm(s.r)} W${fmtMm(s.w)} ${fmtMm(s.angle)}°`;
   if (s.kind === "cone") return `Cone flat Ø${fmtMm(s.d1)}${s.d2 > 0 ? `/Ø${fmtMm(s.d2)}` : ""}×${fmtMm(s.h)}`;
   if (s.kind === "trapezoid") return `Trapezoid ${fmtMm(s.a)}/${fmtMm(s.b)}×${fmtMm(s.h)}${s.right ? " right" : ""}${hole}`;
@@ -1763,6 +1801,21 @@ export function soloRot(g: Group, S: Settings, rots: number[]): number | null {
   return r === undefined ? null : r;
 }
 
+/**
+ * Sheets for parts that are too big for the edge margin but fit the raw sheet. Rectangles share sheets with margin 0 and
+ * the usual part spacing; a part left alone on its sheet (and any non-rectangle) stays a solo sheet, as before.
+ * The caller stamps thickness / material / sheet size.
+ */
+function marginFreeSheets(S: Settings, parts: Group[], rots: number[]): Sheet[] {
+  const alone = (g: Group): Sheet => ({ items: [{ g, rot: soloRot(g, S, rots)!, x: 0, y: 0 }], th: 0, material: "", used: 0, solo: true });
+  const rects = parts.filter((g) => isRect(g, 0));
+  const others = parts.filter((g) => !isRect(g, 0));
+  const bare = makeSettings({ W: S.W, H: S.H, mg: 0, gp: S.gp, cell: S.cell, ro: S.ro });
+  const packed = rects.length ? tidyRectangles(bare, rects, rots) : [];
+  if (!packed) return parts.map(alone);
+  return [...packed.map((sh) => (sh.items.length > 1 ? { ...sh, mg: 0 } : alone(sh.items[0]!.g))), ...others.map(alone)];
+}
+
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** The sheet sources that apply to a lot (thickness + material): limited quantities first (in the order given), then unlimited ones. */
@@ -1914,19 +1967,26 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       let cap = st.cap;
       const cand: Group[] = [];
       const next: Group[] = [];
+      const whole: Group[] = [];
       for (const g of rem) {
-        const r = soloRot(g, Ss, R);
-        if (r !== null) {
-          // as big as this sheet: a sheet of its own, no margin / spacing
-          if (cap > 0) {
-            cap--;
-            const b = rotBox(g, r);
-            const sh: Sheet = { items: [{ g, rot: r, x: 0, y: 0 }], th, material, used: 0, solo: true };
-            stamp(sh);
-            done.push(sh);
-          } else next.push(g);
-        } else if (fitsUsable(g, Ss, R)) cand.push(g);
+        if (soloRot(g, Ss, R) !== null) whole.push(g);
+        else if (fitsUsable(g, Ss, R)) cand.push(g);
         else next.push(g);
+      }
+      // as big as this sheet: no edge margin
+      for (const sh of marginFreeSheets(Ss, whole, R)) {
+        if (cap <= 0) {
+          next.push(...sh.items.map((x) => x.g));
+          continue;
+        }
+        cap--;
+        const bare = sh.mg === 0;
+        stamp(sh);
+        if (bare) {
+          sh.mg = 0;
+          sh.gp = Ss.gp;
+        }
+        done.push(sh);
       }
       if (done.length) o.onBest(cur(null));
       if (cand.length && cap > 0) {
@@ -1995,23 +2055,15 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       await nestOnSources(th, material, lot, list, lots.length);
       continue;
     }
-    // A part as big as the sheet (too big for the margins, but it fits the raw sheet) gets a sheet of its own with
-    // NO edge margin and NO spacing: it is the only thing on that sheet, so there is nothing to keep clear of.
+    // Parts as big as the sheet (too big for the margins, but they fit the raw sheet) go on sheets with NO edge margin,
+    // together when there is room; the part spacing stays between them.
     const sub: Group[] = [];
-    for (const g of lot) {
-      const r = soloRot(g, S, R);
-      if (r === null) {
-        sub.push(g);
-        continue;
-      }
-      const b = rotBox(g, r);
-      const sh: Sheet = {
-        items: [{ g, rot: r, x: 0, y: 0 }],
-        th,
-        material,
-        used: 0,
-        solo: true,
-      };
+    const whole: Group[] = [];
+    for (const g of lot) (soloRot(g, S, R) === null ? sub : whole).push(g);
+    for (const sh of marginFreeSheets(S, whole, R)) {
+      sh.th = th;
+      sh.material = material;
+      if (sh.mg === 0) sh.gp = S.gp;
       done.push(sh);
     }
     if (done.length) o.onBest(cur(null));
@@ -2019,7 +2071,7 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
     // existing sheets of this lot that still have their full stock size can take more parts
     const seedIdx: number[] = [];
     if (o.fillExisting !== false) baseSheets.forEach((x, i) => {
-      if ((x.th || 0) === th && (x.material || "") === material && x.W === undefined && x.H === undefined && !x.solo) seedIdx.push(i);
+      if ((x.th || 0) === th && (x.material || "") === material && x.W === undefined && x.H === undefined && !x.solo && !(x.mg === 0 && S.mg > 0)) seedIdx.push(i);
     });
     const seeds = seedIdx.map((i) => seedOf(S, baseSheets[i]));
     const t0 = performance.now();
@@ -2287,12 +2339,29 @@ const boxAt = (it: Item, x: number, y: number): Box => {
   return [x, y, x + b.w, y + b.h];
 };
 
+/** Not on a grid point: placed by its real outline (strong optimise), not by the cell search. */
+const offGrid = (S: Settings, x: number, y: number) => [x, y].some((v) => Math.abs((v - S.x0) / S.cell - Math.round((v - S.x0) / S.cell)) > 1e-6);
+
+/** The same cells grown by one in every direction. */
+function widen(cs: Cells): Cells {
+  const rows = Array.from({ length: cs.rows.length + 2 }, (_, k) => {
+    const runs: number[] = [];
+    for (const r of [k - 2, k - 1, k]) {
+      const row = cs.rows[r];
+      if (row) for (let i = 0; i < row.length; i += 2) runs.push(row[i]!, row[i + 1]! + 2);
+    }
+    return Int32Array.from(runs);
+  });
+  return { pad: cs.pad, minC: cs.minC, maxC: cs.maxC + 2, minR: cs.minR, maxR: cs.maxR + 2, rows };
+}
+
 /** The cells a part takes at (x, y). A rectangle need not sit on the grid, so its cells follow from where it really is. */
 function footprint(S: Settings, it: Item, x: number, y: number): { cs: Cells; ax: number; ay: number } {
   if (!isRect(it.g, it.rot)) {
     const cs = cellsOf(S, it.g, it.rot);
     const [ax, ay] = cellOrigin(S, cs, x, y);
-    return { cs, ax, ay };
+    // a part placed between grid points (strong optimise) keeps one cell more all round, so nothing added later comes too close
+    return offGrid(S, x, y) ? { cs: widen(cs), ax: ax - 1, ay: ay - 1 } : { cs, ax, ay };
   }
   // Used against other shapes only (two rectangles are measured directly). Their cells are drawn on a canvas, which
   // can miss a sliver of a cell, so the rectangle keeps a little extra.
@@ -2310,8 +2379,8 @@ function gridBad(S: Settings, sh: Sheet, it: Item, x: number, y: number, oth: Ot
   const GW = Math.floor((W - 2 * S.mg + S.gp) / S.cell);
   const GH = Math.floor((H - 2 * S.mg + S.gp) / S.cell);
   // a solo sheet has no margin / spacing grid: its bounds are checked on the bounding box (isBad / groupBad)
-  // a rectangle is held to the edge margin by its bounding box alone (isBad / groupBad)
-  if (!sh.solo && !rect && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
+  // a rectangle, or a part off the grid, is held to the edge margin by its real bounding box alone (isBad / groupBad)
+  if (!sh.solo && !rect && !offGrid(S, x, y) && (ax + cs.minC < 0 || ay + cs.minR < 0 || ax + cs.maxC > GW - 1 || ay + cs.maxR > GH - 1)) return true;
   const reach = S.gp + 2 * S.cell;
   const b0 = bbox(sides(it).o);
   const b: BBox = [b0[0] + x - it.x, b0[1] + y - it.y, b0[2] + x - it.x, b0[3] + y - it.y];
@@ -2323,7 +2392,8 @@ function gridBad(S: Settings, sh: Sheet, it: Item, x: number, y: number, oth: Ot
       continue;
     }
     const { cs: oc, ax: bx, ay: by } = footprint(S, o.it, o.it.x, o.it.y);
-    if (cellsHit(cs, ax, ay, oc, bx, by)) return true;
+    // cells are the quick test; where they touch, the real outlines decide
+    if (cellsHit(cs, ax, ay, oc, bx, by) && !partsClear(sides({ ...it, x, y }), sides(o.it), S.gp)) return true;
   }
   return false;
 }
