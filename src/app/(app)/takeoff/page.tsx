@@ -1,11 +1,8 @@
-import { redirect } from "next/navigation";
 import { auth } from "@/server/auth/config";
 import { can } from "@/server/rbac/permissions";
-import { ActiveProjectEstimation } from "@/features/estimation/ui/active-project-estimation";
+import { TakeoffView } from "@/features/takeoff/takeoff-view";
 
-// "Pricing" in Nesting & Costing = the four-stage Pricing & Estimation workflow for the ACTIVE project.
-export default async function PricingPage() {
+export default async function TakeoffPage() {
   const role = (await auth())?.user.role;
-  if (!can(role, "pricing.view")) redirect("/takeoff");
-  return <ActiveProjectEstimation canEdit={can(role, "pricing.edit")} canApprove={can(role, "pricing.approve")} canManageTemplates={can(role, "pricing.edit")} />;
+  return <TakeoffView canCreate={can(role, "takeoff.create")} canDelete={can(role, "takeoff.delete")} />;
 }

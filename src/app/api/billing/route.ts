@@ -1,5 +1,19 @@
-import { billingRoute, consumeUse, paymentRequired } from "@/server/billing/service";
+import { billingRoute, getAccess } from "@/server/billing/service";
+import { PRICE_EGP } from "@/server/billing/rules";
+import { prisma } from "@/server/db/client";
 
-export async function POST() {
-  return billingRoute(async (userId) => (await consumeUse(userId)) ?? paymentRequired());
+// GET → the signed-in user's plan and their latest payment requests (the Subscription page).
+export async function GET() {
+  return billingRoute(async (userId) => {
+    const [access, requests] = await Promise.all([
+      getAccess(userId),
+      prisma.paymentRequest.findMany({
+        where: { userId },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        select: { id: true, amountEgp: true, status: true, createdAt: true, coupon: { select: { code: true } } },
+      }),
+    ]);
+    return { ...access, price: PRICE_EGP, paymentInstructions: process.env.PAYMENT_INSTRUCTIONS ?? "", requests };
+  });
 }

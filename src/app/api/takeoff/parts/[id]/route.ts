@@ -1,55 +1,46 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/api/guard";
-import { requireProjectEdit, projectOf, requireOwner } from "@/server/api/project-guard";
-import { prisma } from "@/server/db/client";
-import { saveAndParseDxf, deleteDxf } from "@/server/services/dxf.service";
+import { requireProjectEdit, projectOf } from "@/server/api/project-guard";
+import { takeoffPartSchema } from "@/server/validators/takeoff";
+import { updatePart, deletePart } from "@/server/services/takeoff.service";
 
-// Streams the stored DXF text back through our own origin so the DXF Nesting
-// tab can import it without depending on the blob host's CORS settings.
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { session, res } = await requirePermission("takeoff.view");
-  if (res) return res;
-  const { id } = await params;
-  const denied = await requireOwner(await projectOf.part(id), session!.user.id);
-  if (denied) return denied;
-  const part = await prisma.takeoffPart.findUnique({ where: { id }, select: { geometry: { select: { sourceFile: { select: { storagePath: true } } } } } });
-  const path = part?.geometry?.sourceFile?.storagePath;
-  if (!path) return NextResponse.json({ error: "No DXF for this part" }, { status: 404 });
-  const upstream = await fetch(path);
-  if (!upstream.ok) return NextResponse.json({ error: "Could not read the stored DXF file" }, { status: 502 });
-  return new NextResponse(await upstream.text(), {
-    headers: { "Content-Type": "application/dxf; charset=utf-8", "Cache-Control": "no-store" },
-  });
-}
+type Ctx = { params: Promise<{ id: string }> };
 
-export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+const failed = (e: unknown) => {
+  const message = e instanceof Error ? e.message : "";
+  if (message === "NOT_FOUND") return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (message.startsWith("This part is used in a nesting workspace")) return NextResponse.json({ error: message }, { status: 409 });
+  throw e;
+};
+
+export async function PATCH(req: NextRequest, { params }: Ctx) {
   const { session, res } = await requirePermission("takeoff.edit");
   if (res) return res;
   const { id } = await params;
   const locked = await requireProjectEdit(await projectOf.part(id), session!.user.id);
   if (locked) return locked;
 
-  const form = await req.formData();
-  const file = form.get("file") as File | null;
-  if (!file) return NextResponse.json({ error: "File is required" }, { status: 400 });
-  if (!file.name.toLowerCase().endsWith(".dxf")) {
-    return NextResponse.json({ error: "Only .dxf files are accepted" }, { status: 400 });
-  }
-
+  const parsed = takeoffPartSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  // the drawing named in the body must be the caller's own too
+  const other = await requireProjectEdit(await projectOf.drawing(parsed.data.drawingId), session!.user.id);
+  if (other) return other;
   try {
-    const dxf = await saveAndParseDxf(id, file, session!.user.id);
-    return NextResponse.json(dxf, { status: 201 });
-  } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to process DXF" }, { status: 400 });
+    return NextResponse.json(await updatePart(id, parsed.data, session!.user.id));
+  } catch (e) {
+    return failed(e);
   }
 }
 
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { session, res } = await requirePermission("takeoff.edit");
+export async function DELETE(_req: NextRequest, { params }: Ctx) {
+  const { session, res } = await requirePermission("takeoff.delete");
   if (res) return res;
   const { id } = await params;
   const locked = await requireProjectEdit(await projectOf.part(id), session!.user.id);
   if (locked) return locked;
-  await deleteDxf(id, session!.user.id);
-  return NextResponse.json({ ok: true });
+  try {
+    return NextResponse.json(await deletePart(id, session!.user.id));
+  } catch (e) {
+    return failed(e);
+  }
 }
