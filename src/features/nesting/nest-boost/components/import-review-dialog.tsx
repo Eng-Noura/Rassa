@@ -11,10 +11,17 @@ import { PartThumb } from "./part-thumbs";
 import type { NestImportState } from "../hooks/use-nest-import";
 
 /** "Review before adding": every part found in the chosen DXF files, editable before it is added. */
-export function ImportReviewDialog({ fileImport }: { fileImport: NestImportState }) {
+export function ImportReviewDialog({ fileImport, requireThickness = false, busy = false, materialPlaceholder = "any" }: {
+  fileImport: Pick<NestImportState, "pendingImport" | "setPendingImport" | "importEdits" | "setImportEdits" | "importBulk" | "setImportBulk" | "confirmImport">;
+  /** Part List: a plate cannot be saved without a thickness, so "Add" waits for it. */
+  requireThickness?: boolean;
+  /** Saving: the popup can't be closed or pressed twice. */
+  busy?: boolean;
+  materialPlaceholder?: string;
+}) {
   const { pendingImport, setPendingImport, importEdits, setImportEdits, importBulk, setImportBulk, confirmImport } = fileImport;
   return (
-    <Dialog open={!!pendingImport} onOpenChange={(o) => !o && setPendingImport(null)}>
+    <Dialog open={!!pendingImport} onOpenChange={(o) => !o && !busy && setPendingImport(null)}>
       <DialogContent className="w-[calc(100vw-1rem)] max-w-4xl p-4 sm:p-6">
         {pendingImport && (() => {
           const pi = pendingImport;
@@ -71,7 +78,7 @@ export function ImportReviewDialog({ fileImport }: { fileImport: NestImportState
                   {noTh > 0 && (
                     <p className="flex items-start gap-1.5">
                       <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span>{noTh} part(s) have no thickness yet — type it in the “Thick” column below (or in the list after adding).</span>
+                      <span>{noTh} part(s) have no thickness yet — type it in the “Thick” column below{requireThickness ? " before adding." : " (or in the list after adding)."}</span>
                     </p>
                   )}
                 </div>
@@ -125,7 +132,7 @@ export function ImportReviewDialog({ fileImport }: { fileImport: NestImportState
                                 <Input type="number" min={0} step="any" className={`h-8 w-20 ${effTh(x) ? "" : "border-amber-400"}`} placeholder="?" value={editOf(x).th !== "" ? editOf(x).th : x.g.th || ""} onChange={(e) => setEdit(x, { th: e.target.value })} />
                               </td>
                               <td className="p-1">
-                                <Input type="text" className="h-8 w-24" placeholder="any" value={editOf(x).material} onChange={(e) => setEdit(x, { material: e.target.value })} />
+                                <Input type="text" className="h-8 w-24" placeholder={materialPlaceholder} value={editOf(x).material} onChange={(e) => setEdit(x, { material: e.target.value })} />
                               </td>
                               <td className="p-1">
                                 <Input type="number" min={1} step={1} className="h-8 w-16 tabular-nums" value={editOf(x).qty !== "" ? editOf(x).qty : x.add} onChange={(e) => setEdit(x, { qty: e.target.value })} />
@@ -157,8 +164,8 @@ export function ImportReviewDialog({ fileImport }: { fileImport: NestImportState
               )}
 
               <DialogFooter>
-                <Button variant="secondary" onClick={() => setPendingImport(null)}>Cancel</Button>
-                <Button disabled={!pi.rows.length} onClick={() => void confirmImport()}>
+                <Button variant="secondary" disabled={busy} onClick={() => setPendingImport(null)}>Cancel</Button>
+                <Button disabled={busy || !pi.rows.length || (requireThickness && noTh > 0)} onClick={() => void confirmImport()}>
                   <Plus /> Add {pieces > 0 ? `${pi.rows.length} part(s)` : ""}
                 </Button>
               </DialogFooter>
