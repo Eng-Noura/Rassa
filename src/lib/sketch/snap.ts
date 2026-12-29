@@ -5,7 +5,7 @@ import type { Pt } from "@/features/nesting/segmentation/types";
 import { edgeOf, position } from "./edit";
 import { ORIGIN, type Sketch } from "./model";
 
-export type SnapKind = "point" | "intersection" | "midpoint" | "quadrant" | "grid" | "free";
+export type SnapKind = "point" | "intersection" | "midpoint" | "quadrant" | "on" | "grid" | "free";
 export interface Snap {
   at: Pt;
   kind: SnapKind;
@@ -29,6 +29,19 @@ export interface SnapOptions {
 /** A free position is rounded to a readable step that is finer than the eye can place it. */
 export const freeStep = (reach: number) => Math.max(0.001, 10 ** Math.floor(Math.log10(reach / 4)));
 const roundTo = (v: number, step: number) => Number((Math.round(v / step) * step).toFixed(3)) || 0;
+
+/** The nearest point of a line or arc to `p`; null past its ends (the ends are points of their own). */
+export function footOn(e: ReturnType<typeof edgeOf>, p: Pt): Pt | null {
+  if (!e.arc) {
+    const u = [e.b[0] - e.a[0], e.b[1] - e.a[1]];
+    const t = ((p[0] - e.a[0]) * u[0]! + (p[1] - e.a[1]) * u[1]!) / (u[0]! * u[0]! + u[1]! * u[1]!);
+    return t >= 0 && t <= 1 ? [e.a[0] + t * u[0]!, e.a[1] + t * u[1]!] : null;
+  }
+  const { c, r, a0, sweep } = e.arc;
+  const angle = Math.atan2(p[1] - c[1], p[0] - c[0]);
+  const turned = ((((angle - a0) * Math.sign(sweep)) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  return turned <= Math.abs(sweep) ? [c[0] + r * Math.cos(angle), c[1] + r * Math.sin(angle)] : null;
+}
 
 export function snapAt(s: Sketch, cursor: Pt, o: SnapOptions): Snap {
   const skip = o.skip ?? new Set<string>();
@@ -68,6 +81,21 @@ export function snapAt(s: Sketch, cursor: Pt, o: SnapOptions): Snap {
     return [[c[0] + r, c[1]], [c[0], c[1] + r], [c[0] - r, c[1]], [c[0], c[1] - r]];
   }));
   if (quadrant) return { at: quadrant, kind: "quadrant", guides: [] };
+
+  // anywhere along a line, arc or circle: the end of a line lands exactly on it
+  const feet = edges.flatMap((e): Pt[] => {
+    if (lock !== null) {
+      // held level or upright: where that direction crosses the shape
+      const far: Pt = lock === 1 ? [p[0] + o.reach, p[1]] : [p[0], p[1] + o.reach];
+      const back: Pt = lock === 1 ? [p[0] - o.reach, p[1]] : [p[0], p[1] - o.reach];
+      const hit = meet({ a: back, b: far }, e);
+      return hit === "overlap" ? [] : hit;
+    }
+    const foot = footOn(e, p);
+    return foot ? [foot] : [];
+  });
+  const on = nearest(feet);
+  if (on) return { at: on, kind: "on", guides: [] };
 
   // line up with the start of the shape first, then with any point
   const guides: Pt[] = [];
