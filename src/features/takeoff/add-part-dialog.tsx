@@ -21,6 +21,7 @@ import { areaPerMeterOf, weightPerMeterOf } from "@/features/nesting/report/prof
 import { ManualDrawing } from "./manual-drawing/manual-drawing";
 import { sketchProfile } from "@/lib/sketch/profile";
 import { derived } from "@/lib/geometry/exact-geometry";
+import { FLAT_SIZES, PIPES, ROD_SIZES, SQUARE_SIZES, pipeKgPerM } from "./standard-sizes";
 import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
 import type { Sketch } from "@/lib/sketch/model";
 import { holeFromCutouts, polygonRegion, rectangleRegion, shapeRegion, sketchFromRegion } from "@/lib/sketch/from-shape";
@@ -85,6 +86,7 @@ interface F {
   unit: string; unitWeight: string;
 }
 
+const isSquare = (profile: string) => /^(\d+(?:\.\d*)?)x\1$/.test(profile);
 const emptyForm = (itemNo: number, shape: F["shape"] = "Rectangle", kind1d: F["kind1d"] = "HOT_ROLLED"): F => ({
   itemNo: String(itemNo), description: "", material: "", qty: "1", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "", thk: "",
   shape, length: "", width: "", a: "", b: "", angle: "90", d1: "", d2: "", height: "", height2: "", radius: "",
@@ -428,6 +430,22 @@ export function AddPartDialog({
     else setF((p) => ({ ...p, profile: d ? `Ø${d}` : "", kgPerM: "", paintPerM: "" }));
   }
 
+  // a square bar is typed by its side; its profile name is "20x20"
+  const isSquareForm = tab === "1D" && f.kind1d === "HOT_ROLLED" && (oneD === "bar" || isSquare(f.profile));
+  const side = f.profile.split("x")[0] ?? "";
+  function setSide(value: string) {
+    const d = value.trim().replace(",", ".");
+    if (Number(d) > 0) setProfile(`${d}x${d}`);
+    else setF((p) => ({ ...p, profile: "", kgPerM: "", paintPerM: "" }));
+  }
+  const flatBar = oneD === "flatbar";
+  const stdPipe = PIPES.find((x) => String(x[2]) === f.od);
+  const schedule = stdPipe && String(stdPipe[4]) === f.thk ? "80" : "40";
+  function setPipe(dn: string, sch: string) {
+    const x = PIPES.find((p) => String(p[0]) === dn);
+    if (x) setF((p) => ({ ...p, od: String(x[2]), thk: String(sch === "80" ? x[4] : x[3]) }));
+  }
+
   const built = build(f, tab);
   // until the stored drawing has arrived, opening one made from the sizes could overwrite it
   const drawReady = !editing || stored?.id === editing.id;
@@ -587,6 +605,7 @@ export function AddPartDialog({
     setElbowOn(false);
     // a rod starts clean: a profile picked before must not leave its weight behind
     if (kind === "rod") setF((p) => (p.profile.startsWith("Ø") ? p : { ...p, profile: "", kgPerM: "", paintPerM: "" }));
+    if (kind === "bar") setF((p) => (isSquare(p.profile) ? p : { ...p, profile: "", kgPerM: "", paintPerM: "" }));
     if (kind === "flatbar") setF((p) => ({ ...p, shape: "Rectangle", asBar: true, hasHole: false }));
     else setF((p) => ({ ...p, asBar: false, kind1d: kind === "pipe" ? "PIPE" : "HOT_ROLLED" }));
   }
@@ -796,6 +815,13 @@ export function AddPartDialog({
                 <Field label="Width (mm)"><NumInput value={f.width} onChange={(v) => set("width", v)} /></Field>
               </div>
             )}
+            {tab === "2D" && flatBar && (
+              <div className="flex flex-wrap gap-1">
+                {FLAT_SIZES.map(([w, t]) => (
+                  <Button key={`${w}x${t}`} type="button" size="sm" variant={f.width === String(w) && f.thk === String(t) ? "default" : "outline"} onClick={() => setF((p) => ({ ...p, width: String(w), thk: String(t) }))}>{w}×{t}</Button>
+                ))}
+              </div>
+            )}
             {tab === "2D" && f.shape === "Rectangle" && (
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Length (mm)"><NumInput autoFocus value={f.length} onChange={(v) => set("length", v)} /></Field>
@@ -923,7 +949,7 @@ export function AddPartDialog({
               </>
             )}
 
-            {tab === "2D" && !noHole && (
+            {tab === "2D" && !noHole && !flatBar && (
               <div className="space-y-2">
                 <label className="flex cursor-pointer items-center gap-2 text-sm">
                   <Checkbox checked={f.hasHole} onCheckedChange={(v) => set("hasHole", v === true)} />
@@ -938,7 +964,7 @@ export function AddPartDialog({
                 {f.hasHole && <Field label="Hole diameter (mm)"><NumInput value={f.hole} onChange={(v) => set("hole", v)} /></Field>}
               </div>
             )}
-            {tab === "2D" && (
+            {tab === "2D" && !flatBar && (
               <Field label={`Other cut-outs, total area per piece (m²)${f.shape === "Rectangle" || f.shape === "Custom" ? " — a number or a formula, e.g. PI()*0.15^2" : ""} — optional`}>
                 <Input placeholder="Leave blank if there are none" value={f.cutouts} onChange={(e) => set("cutouts", e.target.value)} />
               </Field>
@@ -951,11 +977,21 @@ export function AddPartDialog({
                   <div className="space-y-2">
                     <Field label="Diameter Ø (mm)"><NumInput autoFocus value={diameter} onChange={setDiameter} /></Field>
                     <div className="flex flex-wrap gap-1">
-                      {[8, 10, 12, 16, 20, 25, 32, 40, 50].map((d) => (
+                      {ROD_SIZES.map((d) => (
                         <Button key={d} type="button" size="sm" variant={diameter === String(d) ? "default" : "outline"} onClick={() => setDiameter(String(d))}>Ø{d}</Button>
                       ))}
                     </div>
                     <p className="text-xs text-muted-foreground">Solid round steel (7850 kg/m³): weight and paint area follow from the diameter.</p>
+                  </div>
+                ) : isSquareForm ? (
+                  <div className="space-y-2">
+                    <Field label="Side (mm)"><NumInput autoFocus value={side} onChange={setSide} /></Field>
+                    <div className="flex flex-wrap gap-1">
+                      {SQUARE_SIZES.map((d) => (
+                        <Button key={d} type="button" size="sm" variant={side === String(d) ? "default" : "outline"} onClick={() => setSide(String(d))}>{d}×{d}</Button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Solid square steel (7850 kg/m³): weight and paint area follow from the side.</p>
                   </div>
                 ) : (
                 <Field label="Profile">
@@ -984,10 +1020,27 @@ export function AddPartDialog({
               </>
             )}
             {tab === "1D" && f.kind1d === "PIPE" && (
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Standard pipe (ASME B36.10)">
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={stdPipe ? String(stdPipe[0]) : ""} onChange={(e) => setPipe(e.target.value, schedule)}>
+                    <option value="">Other size (type it)</option>
+                    {PIPES.map(([dn, nps, od]) => <option key={dn} value={dn}>DN{dn} — {nps}″ (Ø{od})</option>)}
+                  </select>
+                </Field>
+                <Field label="Schedule">
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={schedule} disabled={!stdPipe} onChange={(e) => setPipe(String(stdPipe?.[0]), e.target.value)}>
+                    <option value="40">SCH 40</option>
+                    <option value="80">SCH 80</option>
+                  </select>
+                </Field>
+              </div>
+            )}
+            {tab === "1D" && f.kind1d === "PIPE" && (
               <div className="grid grid-cols-3 gap-2">
                 <Field label="Outer Ø (mm)"><NumInput autoFocus value={f.od} onChange={(v) => set("od", v)} /></Field>
                 <Field label="Wall thickness (mm)"><NumInput value={f.thk} onChange={(v) => set("thk", v)} /></Field>
                 <Field label="Length (mm)"><NumInput value={f.pipeLength} onChange={(v) => set("pipeLength", v)} /></Field>
+                {Number(f.od) > Number(f.thk) && Number(f.thk) > 0 && <p className="col-span-3 text-xs text-muted-foreground">{pipeKgPerM(Number(f.od), Number(f.thk)).toFixed(2)} kg/m (carbon steel)</p>}
               </div>
             )}
 
