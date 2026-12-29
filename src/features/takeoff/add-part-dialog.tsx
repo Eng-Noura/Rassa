@@ -764,6 +764,7 @@ export function AddPartDialog({
                 onPick={pickShape} onOpen1d={openOneD} linear={oneD}
                 sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? openDrawing : undefined}
+                onCategory={editing ? undefined : pickShape}
                 sizeCards={(kind, query) => (
                   <SizeCards kind={kind} query={query} od={f.od} wall={f.thk} diameter={diameter} side={side} width={f.width}
                     onPipe={putPipe} onRod={(d) => setDiameter(String(d))} onSquare={(d) => setSide(String(d))}

@@ -17,7 +17,7 @@ const on = "border-primary bg-primary/10 text-primary", off = "border-border hov
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-muted disabled:cursor-default disabled:text-muted-foreground/60 disabled:hover:bg-transparent";
 const Soon = () => <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal text-muted-foreground">Soon</span>;
 
-export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, sizeCards, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
+export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, onCategory, sizeCards, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
   selected: string;
   icons: Record<LibraryKey, React.ReactNode>;
   /** the steel section library, the profile now typed, and what to do when a size is pressed */
@@ -30,6 +30,8 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   /** the bar / pipe kind the form is on, marked in the list */
   linear?: OneD | null;
   onDraw?: () => void;
+  /** opens a sheet metal form as its category is pressed; left out while editing a part */
+  onCategory?: (shape: LibraryKey) => void;
   /** the size cards of a rod, flat bar, square bar or pipe */
   sizeCards?: (kind: OneD, query: string) => React.ReactNode;
   hide?: LibraryKey;
@@ -103,7 +105,12 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
         ))}
         <p className="mt-1 border-t border-border px-2 pt-2 text-xs font-semibold">Sheet Metal Development</p>
         {SHEET_METAL.map((i) => (
-          <button key={i.id} type="button" disabled={!i.shapes?.some((s) => s !== hide)} title={i.shapes ? undefined : "Coming soon"} aria-pressed={category === i.id && !searching} onClick={() => { setCategory(i.id); setQuery(""); }} className={cn(row, category === i.id && !searching && "bg-primary/10 text-primary")}>
+          <button key={i.id} type="button" disabled={!i.shapes?.some((s) => s !== hide)} title={i.shapes ? undefined : "Coming soon"} aria-pressed={category === i.id && !searching} onClick={() => {
+            setCategory(i.id); setQuery("");
+            const shapes = i.shapes?.filter((s) => s !== hide) ?? [];
+            // the form on the right follows the list, unless it already shows a shape of this category
+            if (shapes[0] && !shapes.some((s) => s === selected)) onCategory?.(shapes[0]);
+          }} className={cn(row, category === i.id && !searching && "bg-primary/10 text-primary")}>
             <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
           </button>
         ))}
