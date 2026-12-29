@@ -17,7 +17,7 @@ const on = "border-primary bg-primary/10 text-primary", off = "border-border hov
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-muted disabled:cursor-default disabled:text-muted-foreground/60 disabled:hover:bg-transparent";
 const Soon = () => <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal text-muted-foreground">Soon</span>;
 
-export function ShapeLibrary({ selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
+export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
   selected: string;
   icons: Record<LibraryKey, React.ReactNode>;
   /** the steel section library, the profile now typed, and what to do when a size is pressed */
@@ -27,6 +27,8 @@ export function ShapeLibrary({ selected, icons, sections, profile, onSection, on
   onPick: (shape: LibraryKey) => void;
   /** opens a cut-to-length (1D) form; left out where the part cannot change its kind */
   onOpen1d?: (kind: OneD) => void;
+  /** the bar / pipe kind the form is on, marked in the list */
+  linear?: OneD | null;
   onDraw?: () => void;
   hide?: LibraryKey;
   favorites: LibraryKey[];
@@ -77,7 +79,7 @@ export function ShapeLibrary({ selected, icons, sections, profile, onSection, on
     <button key="custom" type="button" onClick={onDraw} className={cn(card, off)}><Hexagon className="h-8 w-8 text-primary" />Custom</button>
   );
   const nav = (id: string, label: string, icon: React.ReactNode) => (
-    <button key={id} type="button" aria-pressed={category === id && !searching} onClick={() => { setCategory(id); setQuery(""); }} className={cn(row, category === id && !searching && "bg-primary/10 text-primary")}>
+    <button key={id} type="button" aria-pressed={category === id && !searching && !linear} onClick={() => { setCategory(id); setQuery(""); }} className={cn(row, category === id && !searching && !linear && "bg-primary/10 text-primary")}>
       {icon}<span className="flex-1">{label}</span>
     </button>
   );
@@ -91,7 +93,7 @@ export function ShapeLibrary({ selected, icons, sections, profile, onSection, on
         <p className={heading}>Categories</p>
         {nav("basic", "Basic Shapes", <Shapes className="h-4 w-4" />)}
         {LINEAR.map((i) => (
-          <button key={i.id} type="button" disabled={!onOpen1d} aria-pressed={i.id === "profile" ? profiles && !searching : undefined} onClick={() => { setCategory(i.id === "profile" ? "profile" : "basic"); setFamily(null); setQuery(""); onOpen1d?.(i.open!); }} className={cn(row, i.id === "profile" && profiles && !searching && "bg-primary/10 text-primary")}>
+          <button key={i.id} type="button" disabled={!onOpen1d} aria-pressed={linear === i.open} onClick={() => { setCategory(i.id === "profile" ? "profile" : "basic"); setFamily(null); setQuery(""); onOpen1d?.(i.open!); }} className={cn(row, linear === i.open && "bg-primary/10 text-primary")}>
             <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
           </button>
         ))}

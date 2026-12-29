@@ -419,6 +419,15 @@ export function AddPartDialog({
     setF((p) => ({ ...p, profile: value, ...(hit ? { kgPerM: String(hit.weightPerMeter), paintPerM: hit.paintAreaPerMeter ? String(hit.paintAreaPerMeter) : p.paintPerM } : rodKg ? { kgPerM: r3(rodKg), paintPerM: rodPaint ? r3(rodPaint) : p.paintPerM } : {}) }));
   }
 
+  // a round rod is typed by its diameter; its profile name is "Ø20"
+  const isRod = tab === "1D" && f.kind1d === "HOT_ROLLED" && (oneD === "rod" || f.profile.startsWith("Ø"));
+  const diameter = f.profile.replace(/^Ø/, "");
+  function setDiameter(value: string) {
+    const d = value.trim().replace(",", ".");
+    if (Number(d) > 0) setProfile(`Ø${d}`);
+    else setF((p) => ({ ...p, profile: d ? `Ø${d}` : "", kgPerM: "", paintPerM: "" }));
+  }
+
   const built = build(f, tab);
   // until the stored drawing has arrived, opening one made from the sizes could overwrite it
   const drawReady = !editing || stored?.id === editing.id;
@@ -576,6 +585,8 @@ export function AddPartDialog({
   function openOneD(kind: OneD) {
     setOneD(kind);
     setElbowOn(false);
+    // a rod starts clean: a profile picked before must not leave its weight behind
+    if (kind === "rod") setF((p) => (p.profile.startsWith("Ø") ? p : { ...p, profile: "", kgPerM: "", paintPerM: "" }));
     if (kind === "flatbar") setF((p) => ({ ...p, shape: "Rectangle", asBar: true, hasHole: false }));
     else setF((p) => ({ ...p, asBar: false, kind1d: kind === "pipe" ? "PIPE" : "HOT_ROLLED" }));
   }
@@ -729,7 +740,7 @@ export function AddPartDialog({
               )}
               <ShapeLibrary
                 selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS}
-                onPick={pickShape} onOpen1d={openOneD}
+                onPick={pickShape} onOpen1d={openOneD} linear={oneD}
                 sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? openDrawing : undefined}
                 favorites={favorites} recent={recent} templates={templates}
@@ -936,12 +947,24 @@ export function AddPartDialog({
             {/* ---------------- 1D ---------------- */}
             {tab === "1D" && f.kind1d === "HOT_ROLLED" && (
               <>
+                {isRod ? (
+                  <div className="space-y-2">
+                    <Field label="Diameter Ø (mm)"><NumInput autoFocus value={diameter} onChange={setDiameter} /></Field>
+                    <div className="flex flex-wrap gap-1">
+                      {[8, 10, 12, 16, 20, 25, 32, 40, 50].map((d) => (
+                        <Button key={d} type="button" size="sm" variant={diameter === String(d) ? "default" : "outline"} onClick={() => setDiameter(String(d))}>Ø{d}</Button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Solid round steel (7850 kg/m³): weight and paint area follow from the diameter.</p>
+                  </div>
+                ) : (
                 <Field label="Profile">
                   <Input value={f.profile} onChange={(e) => setProfile(e.target.value)} placeholder="Pick from the list or type, e.g. IPE 120" list="add-part-section-list" autoComplete="off" autoFocus />
                   <datalist id="add-part-section-list">
                     {sections.library.map((s) => <option key={s.name} value={s.name}>{s.weightPerMeter} kg/m{s.paintAreaPerMeter ? ` · ${s.paintAreaPerMeter} m²/m` : ""}</option>)}
                   </datalist>
                 </Field>
+                )}
                 <div className="grid grid-cols-3 gap-2">
                   <Field label="Length (mm)"><NumInput value={f.hrLength} onChange={(v) => set("hrLength", v)} /></Field>
                   <Field label="Weight (kg/m)"><NumInput value={f.kgPerM} onChange={(v) => set("kgPerM", v)} /></Field>
