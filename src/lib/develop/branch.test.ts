@@ -49,6 +49,16 @@ describe("90° branch", () => {
   it("refuses an offset that passes the side of the main", () => {
     expect(branchProblem({ ...spec, offset: 150 })).toMatch(/offset/);
   });
+  it("puts the hole at the branch position and supports a penetrating branch", () => {
+    const [, m] = branchPieces({ ...spec, position: 300 });
+    const xs = m.holes[0].map((p) => p[0]);
+    expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeCloseTo(300, 6);
+    expect(branchProblem({ ...spec, position: 50 })).toMatch(/end of the main/);
+    const [on] = branchPieces(spec), [through, hole] = branchPieces({ ...spec, setIn: true });
+    expect(through.areaM2).toBeGreaterThan(on.areaM2);
+    const hx = hole.holes[0].map((p) => p[0]);
+    expect(Math.max(...hx) - Math.min(...hx)).toBeCloseTo(219.1, 1);
+  });
   it("refuses a branch larger than the main", () => {
     expect(branchProblem({ ...spec, branchOd: 600 })).toMatch(/larger/);
   });
