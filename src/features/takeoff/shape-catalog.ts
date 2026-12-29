@@ -26,7 +26,7 @@ export const LIBRARY: LibraryShape[] = [
   { shape: "Cylinder part", label: "Cylinder part", category: "cylinders", keywords: "curved half segment rolled" },
   { shape: "Mitred cylinder", label: "Cylinder / pipe, cut ends", category: "cylinders", keywords: "mitre miter mitred pipe slope cut end" },
   { shape: "Cone", label: "Cone", category: "cones", keywords: "frustum truncated reducer conical end" },
-  { shape: "Branch", label: "Branch 90°", category: "branches", keywords: "tee nozzle saddle pipe intersection" },
+  { shape: "Branch", label: "Branch", category: "branches", keywords: "tee wye lateral inclined nozzle saddle pipe intersection" },
   { shape: "Elbow", label: "Elbow", category: "elbows", keywords: "segmented bend gore lobster back duct pipe" },
 ];
 

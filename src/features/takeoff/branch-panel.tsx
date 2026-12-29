@@ -1,5 +1,5 @@
 "use client";
-// The 90° branch inside Add Part: its sizes, the flat patterns, and adding them to the Part List as plates with DXF.
+// The branch inside Add Part: its sizes, the flat patterns, and adding them to the Part List as plates with DXF.
 import * as React from "react";
 import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -11,7 +11,7 @@ import { loopsToDxf } from "@/server/calc/dxf-out";
 import { computeTakeoffPart } from "@/server/calc/takeoff";
 import { DevelopmentPreview } from "./development-preview";
 
-export const emptyBranch = { name: "Branch", od: "", thk: "", branchOd: "", branchThk: "", length: "", mainLength: "", qty: "1", material: "" };
+export const emptyBranch = { name: "Branch", angle: "90", offset: "0", od: "", thk: "", branchOd: "", branchThk: "", length: "", mainLength: "", qty: "1", material: "" };
 export type BranchForm = typeof emptyBranch;
 
 export function BranchPanel({ form, onChange, drawingId, nextItemNo, onAdded }: {
@@ -23,7 +23,7 @@ export function BranchPanel({ form, onChange, drawingId, nextItemNo, onAdded }: 
 }) {
   const [busy, setBusy] = React.useState(false);
   const num = (v: string) => Number(v.replace(",", "."));
-  const spec = { od: num(form.od), thk: num(form.thk), branchOd: num(form.branchOd), branchThk: num(form.branchThk), length: num(form.length), mainLength: num(form.mainLength) };
+  const spec = { od: num(form.od), thk: num(form.thk), branchOd: num(form.branchOd), branchThk: num(form.branchThk), length: num(form.length), mainLength: num(form.mainLength), angle: num(form.angle), offset: num(form.offset) };
   const qty = Number(form.qty);
   const problem = branchProblem(spec) || (!form.name.trim() ? "Enter the name." : !(Number.isInteger(qty) && qty > 0) ? "Enter the quantity." : "");
   const pieces = branchPieces(spec).map((p) => {
@@ -73,18 +73,19 @@ export function BranchPanel({ form, onChange, drawingId, nextItemNo, onAdded }: 
 
   return (
     <div className="space-y-3">
-      <h3 className="text-sm font-semibold">90° branch, on the centre of the main pipe</h3>
+      <h3 className="text-sm font-semibold">Branch on a main pipe</h3>
       <div className="grid grid-cols-2 gap-2">
         {field("Main pipe outside Ø (mm)", "od")}{field("Main wall (mm)", "thk")}
         {field("Branch outside Ø (mm)", "branchOd")}{field("Branch wall (mm)", "branchThk")}
-        {field("Branch length (mm), shortest side", "length")}{field("Main pipe length (mm), optional", "mainLength")}
+        {field("Branch angle to the main (°)", "angle")}{field("Branch length (mm), shortest side", "length")}{field("Main pipe length (mm), optional", "mainLength")}
         {field("Name", "name", "text")}{field("Quantity", "qty")}
-        {field("Material", "material", "text")}
+        {field("Offset from the main centre (mm)", "offset")}{field("Material", "material", "text")}
       </div>
       {pieces.map((p) => (
         <section key={p.name} className="rounded-lg border border-border p-2">
           <p className="text-xs font-medium">{p.title}</p>
           <DevelopmentPreview geo={{ outer: p.outline, holes: p.holes }} />
+          {p.seamDeg !== undefined && spec.offset !== 0 && <p className="text-center text-xs text-muted-foreground">Seam {p.seamDeg}° anticlockwise from the line facing along the main, looking onto the branch end. Roll with the drawn face out.</p>}
           <p className="text-center text-xs text-muted-foreground">Total area {p.sums.totalArea.toFixed(3)} m², weight {p.sums.weightKg.toFixed(1)} kg</p>
         </section>
       ))}
