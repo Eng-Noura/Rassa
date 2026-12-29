@@ -27,6 +27,7 @@ import type { Sketch } from "@/lib/sketch/model";
 import { holeFromCutouts, polygonRegion, rectangleRegion, shapeRegion, sketchFromRegion } from "@/lib/sketch/from-shape";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
+import { SizeCards } from "./size-cards";
 import { developMiter, meanDiameter, miterEdges } from "@/lib/develop/miter";
 import { cleanNestShape, nestShapeFromFormula } from "./nest-shape";
 import { formFromShape } from "./shape-form";
@@ -439,11 +440,12 @@ export function AddPartDialog({
     else setF((p) => ({ ...p, profile: "", kgPerM: "", paintPerM: "" }));
   }
   const flatBar = oneD === "flatbar";
-  const stdPipe = PIPES.find((x) => String(x[2]) === f.od);
-  const schedule = stdPipe && String(stdPipe[4]) === f.thk ? "80" : "40";
-  function setPipe(dn: string, sch: string) {
-    const x = PIPES.find((p) => String(p[0]) === dn);
-    if (x) setF((p) => ({ ...p, od: String(x[2]), thk: String(sch === "80" ? x[4] : x[3]) }));
+  const stdPipe = PIPES.find((x) => Math.abs(x.od - Number(f.od)) < 0.15); // 323.9 and 323.8 are one size
+  const stdWall = stdPipe?.walls.find((w) => String(w[0]) === f.thk);
+  const putPipe = (od: number, wall: number) => setF((p) => ({ ...p, od: String(od), thk: String(wall) }));
+  function setPipe(dn: string) {
+    const x = PIPES.find((p) => String(p.dn) === dn);
+    if (x) putPipe(x.od, (x.walls.find((w) => w[2] === "STD") ?? x.walls[0])[0]);
   }
 
   const built = build(f, tab);
@@ -762,6 +764,11 @@ export function AddPartDialog({
                 onPick={pickShape} onOpen1d={openOneD} linear={oneD}
                 sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? openDrawing : undefined}
+                sizeCards={(kind, query) => (
+                  <SizeCards kind={kind} query={query} od={f.od} wall={f.thk} diameter={diameter} side={side} width={f.width}
+                    onPipe={putPipe} onRod={(d) => setDiameter(String(d))} onSquare={(d) => setSide(String(d))}
+                    onFlat={(w, t) => setF((p) => ({ ...p, width: String(w), thk: String(t) }))} />
+                )}
                 favorites={favorites} recent={recent} templates={templates}
                 onStar={(k) => setFavorites((l) => (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]))}
                 onTemplate={applyTemplate} onRemoveTemplate={(name) => setTemplates((l) => l.filter((t) => t.name !== name))}
@@ -1022,15 +1029,15 @@ export function AddPartDialog({
             {tab === "1D" && f.kind1d === "PIPE" && (
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Standard pipe (ASME B36.10)">
-                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={stdPipe ? String(stdPipe[0]) : ""} onChange={(e) => setPipe(e.target.value, schedule)}>
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={stdPipe ? String(stdPipe.dn) : ""} onChange={(e) => setPipe(e.target.value)}>
                     <option value="">Other size (type it)</option>
-                    {PIPES.map(([dn, nps, od]) => <option key={dn} value={dn}>DN{dn} — {nps}″ (Ø{od})</option>)}
+                    {PIPES.map(({ dn, nps, od }) => <option key={dn} value={dn}>DN{dn} — {nps}″ (Ø{od})</option>)}
                   </select>
                 </Field>
-                <Field label="Schedule">
-                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={schedule} disabled={!stdPipe} onChange={(e) => setPipe(String(stdPipe?.[0]), e.target.value)}>
-                    <option value="40">SCH 40</option>
-                    <option value="80">SCH 80</option>
+                <Field label="Wall / schedule">
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={stdWall ? String(stdWall[0]) : ""} disabled={!stdPipe} onChange={(e) => { if (stdPipe && e.target.value) putPipe(stdPipe.od, Number(e.target.value)); }}>
+                    <option value="">Other wall (type it)</option>
+                    {stdPipe?.walls.map(([t, sch, mark]) => <option key={t} value={t}>{[`${t} mm`, sch && `SCH ${sch}`, mark].filter(Boolean).join(", ")}</option>)}
                   </select>
                 </Field>
               </div>

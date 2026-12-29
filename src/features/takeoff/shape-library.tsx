@@ -17,7 +17,7 @@ const on = "border-primary bg-primary/10 text-primary", off = "border-border hov
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-muted disabled:cursor-default disabled:text-muted-foreground/60 disabled:hover:bg-transparent";
 const Soon = () => <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal text-muted-foreground">Soon</span>;
 
-export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
+export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, sizeCards, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
   selected: string;
   icons: Record<LibraryKey, React.ReactNode>;
   /** the steel section library, the profile now typed, and what to do when a size is pressed */
@@ -30,6 +30,8 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   /** the bar / pipe kind the form is on, marked in the list */
   linear?: OneD | null;
   onDraw?: () => void;
+  /** the size cards of a rod, flat bar, square bar or pipe */
+  sizeCards?: (kind: OneD, query: string) => React.ReactNode;
   hide?: LibraryKey;
   favorites: LibraryKey[];
   recent: LibraryKey[];
@@ -44,6 +46,8 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   // Profiles: first the families, then the sizes of one
   const [family, setFamily] = React.useState<string | null>(null);
   const profiles = category === "profile" && !!onOpen1d;
+
+  const stockKind = !!onOpen1d && LINEAR.some((i) => i.id === category && i.id !== "profile") ? (category as OneD) : null;
 
   const sizes = !profiles ? [] : sections.filter((s) =>
     searching ? s.name.toLowerCase().replace(/\s+/g, "").includes(query.toLowerCase().replace(/\s+/g, "")) : s.family === family,
@@ -93,7 +97,7 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
         <p className={heading}>Categories</p>
         {nav("basic", "Basic Shapes", <Shapes className="h-4 w-4" />)}
         {LINEAR.map((i) => (
-          <button key={i.id} type="button" disabled={!onOpen1d} aria-pressed={linear === i.open} onClick={() => { setCategory(i.id === "profile" ? "profile" : "basic"); setFamily(null); setQuery(""); onOpen1d?.(i.open!); }} className={cn(row, linear === i.open && "bg-primary/10 text-primary")}>
+          <button key={i.id} type="button" disabled={!onOpen1d} aria-pressed={linear === i.open} onClick={() => { setCategory(i.id); setFamily(null); setQuery(""); onOpen1d?.(i.open!); }} className={cn(row, linear === i.open && "bg-primary/10 text-primary")}>
             <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
           </button>
         ))}
@@ -111,9 +115,11 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
       <div className="min-h-0 overflow-y-auto pr-1">
         <div className="relative mb-2">
           <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={profiles ? "Search profiles, e.g. IPE 200" : "Search shapes..."} aria-label={profiles ? "Search profiles" : "Search shapes"} />
+          <Input className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={profiles ? "Search profiles, e.g. IPE 200" : stockKind ? "Search sizes..." : "Search shapes..."} aria-label={profiles ? "Search profiles" : stockKind ? "Search sizes" : "Search shapes"} />
         </div>
-        {profiles ? (
+        {stockKind ? (
+          <React.Fragment key={stockKind}>{sizeCards?.(stockKind, query)}</React.Fragment>
+        ) : profiles ? (
           searching || family ? (
             <>
               <div className="mb-1.5 mt-1 flex items-center gap-2">
