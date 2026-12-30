@@ -4,6 +4,9 @@ import * as React from "react";
 import { X } from "lucide-react";
 import { Mascot } from "@/components/ui/mascot";
 import { TOPICS } from "./assistant-data";
+import { usePathname, useRouter } from "next/navigation";
+import { useActiveProject } from "./active-project";
+import { BUTTONS, PLACES, TOUR, byHref, byText, highlight, topicOfPage } from "./assistant-guide";
 
 interface Message { from: "bot" | "me"; text: string }
 const HELLO: Message = { from: "bot", text: "Hi! I’m the Rassa assistant. Choose a topic." };
@@ -57,9 +60,63 @@ export function AssistantButton() {
 
   React.useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [messages, answer, category, open]);
 
+  const router = useRouter();
+  const pathname = usePathname();
+  const { activeProjectId } = useActiveProject();
+  /** the last question answered, for "Show me" and the thumbs */
+  const [last, setLast] = React.useState<{ question: string; category: string; rated: boolean } | null>(null);
+  /** plates of the open project that are not ready for nesting */
+  const [missing, setMissing] = React.useState({ material: 0, thickness: 0 });
+  const [tour, setTour] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    let gone = false;
+    const load = async () => {
+      const res = activeProjectId ? await fetch(`/api/takeoff/drawings?projectId=${activeProjectId}`).catch(() => null) : null;
+      const drawings: { parts?: { partType: string; material: string | null; thicknessMm: number | null }[] }[] = res?.ok ? await res.json() : [];
+      if (gone) return;
+      const plates = drawings.flatMap((d) => d.parts ?? []).filter((p) => p.partType === "PLATE");
+      setMissing({ material: plates.filter((p) => !p.material).length, thickness: plates.filter((p) => !p.thicknessMm).length });
+    };
+    void load();
+    return () => { gone = true; };
+  }, [activeProjectId, pathname, open]);
+
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      try { if (!localStorage.getItem("rassa-assistant-tour")) setTour(0); } catch { /* storage off: no tour */ }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  const step = (n: number | null) => {
+    setTour(n);
+    if (n === null) { try { localStorage.setItem("rassa-assistant-tour", "seen"); } catch { /* shown again next time */ } return; }
+    const href = TOUR[n].href;
+    if (href) highlight(byHref(href), 4);
+  };
+
+  const show = (path: string, button?: string) => {
+    if (window.location.pathname + window.location.search !== path) router.push(path);
+    setOpen(false);
+    highlight(button ? byText(button) : byHref(path));
+  };
+
+  const rate = (helpful: boolean) => {
+    if (!last) return;
+    setLast({ ...last, rated: true });
+    void fetch("/api/assistant/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: last.question, helpful }) }).catch(() => {});
+  };
+
+  // the topic of the page the person is on comes first
+  const here = open ? topicOfPage(pathname, window.location.search) : undefined;
+  const topics = [...TOPICS].sort((a, b) => Number(b.category === here) - Number(a.category === here));
+  const warnings = [missing.material && `${missing.material} without a material`, missing.thickness && `${missing.thickness} without a thickness`].filter(Boolean).join(", ");
+
   const ask = (question: string, text: string) => {
     setMessages((m) => [...m, { from: "me", text: question }]);
     setAnswer({ text, shown: 0 });
+    setLast({ question, category: category ?? "", rated: false });
   };
   const bubble = (m: Message, key: React.Key) => (
     <p key={key} className={m.from === "me" ? "ml-8 self-end rounded-xl bg-primary px-3 py-2 text-primary-foreground" : "mr-8 self-start whitespace-pre-line rounded-xl bg-muted px-3 py-2"}>{m.text}</p>
@@ -68,6 +125,17 @@ export function AssistantButton() {
 
   return (
     <div style={at} className="fixed z-40 h-[72px] w-[72px] print:hidden" onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}>
+      {tour !== null && !open && (
+        <div role="dialog" aria-label="Tour" style={{ ...(below ? { top: SIZE } : { bottom: SIZE }), ...(toRight ? { left: 0 } : { right: 0 }) }} className="absolute w-64 rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-xl">
+          <p>{TOUR[tour].text}</p>
+          <div className="mt-2 flex items-center justify-between text-xs">
+            <button type="button" className="text-muted-foreground" onClick={() => step(null)}>Skip</button>
+            <span className="text-muted-foreground">{tour + 1} / {TOUR.length}</span>
+            <button type="button" className="font-semibold text-primary" onClick={() => step(tour + 1 < TOUR.length ? tour + 1 : null)}>{tour + 1 < TOUR.length ? "Next" : "Done"}</button>
+          </div>
+        </div>
+      )}
+      {!!warnings && !open && <span aria-label="Parts need checking" className="pointer-events-none absolute right-0 top-0 rounded-full bg-amber-500 px-1.5 text-xs font-bold text-white">!</span>}
       {open && (
         <section aria-label="Assistant" style={{ height, ...(below ? { top: SIZE } : { bottom: SIZE }), ...(toRight ? { left: 0 } : { right: 0 }) }} className="absolute flex w-96 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card text-sm text-foreground shadow-xl">
           <div className="flex items-center gap-2 border-b border-border p-2">
@@ -78,6 +146,23 @@ export function AssistantButton() {
           <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-3" aria-live="polite">
             {messages.map(bubble)}
             {answer && bubble({ from: "bot", text: answer.shown ? answer.text.slice(0, answer.shown) : "Typing…" }, "typing")}
+            {last && !answer && messages.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {PLACES[last.category] && <button type="button" className={`${chip} text-primary`} onClick={() => show(PLACES[last.category].path, BUTTONS[last.question] ?? PLACES[last.category].button)}>Show me</button>}
+                {last.rated ? <span className="text-xs text-muted-foreground">Thanks!</span> : (
+                  <>
+                    <button type="button" aria-label="Helpful" className={chip} onClick={() => rate(true)}>👍</button>
+                    <button type="button" aria-label="Not helpful" className={chip} onClick={() => rate(false)}>👎</button>
+                  </>
+                )}
+              </div>
+            )}
+            {warnings && (
+              <div className="mr-8 self-start rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2">
+                <p>Before nesting, check your plates: {warnings}.</p>
+                <button type="button" className="text-xs font-semibold text-primary underline" onClick={() => show("/takeoff")}>Open the Part List</button>
+              </div>
+            )}
             <div ref={end} />
           </div>
           <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto border-t border-border p-2">
@@ -86,7 +171,12 @@ export function AssistantButton() {
                 <button type="button" className={`${chip} font-semibold text-primary`} onClick={() => setCategory(null)}>← Topics</button>
                 {topic.questions.map(([q, a]) => <button key={q} type="button" disabled={!!answer} className={chip} onClick={() => ask(q, a)}>{q}</button>)}
               </>
-            ) : TOPICS.map((t) => <button key={t.category} type="button" className={chip} onClick={() => setCategory(t.category)}>{t.category}</button>)}
+            ) : (
+              <>
+                {topics.map((t) => <button key={t.category} type="button" className={t.category === here ? `${chip} border-primary font-semibold text-primary` : chip} onClick={() => setCategory(t.category)}>{t.category}</button>)}
+                <button type="button" className={chip} onClick={() => { setOpen(false); step(0); }}>Take the tour</button>
+              </>
+            )}
           </div>
         </section>
       )}
