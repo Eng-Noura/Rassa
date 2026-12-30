@@ -1,5 +1,5 @@
 "use client";
-// The robot in the corner: a chat where the person picks a category, then a question. No AI and no network calls.
+// The robot in the corner: a chat where the person picks a category, then a question. Typed questions go to the AI when it is set up.
 import * as React from "react";
 import { X } from "lucide-react";
 import { Mascot } from "@/components/ui/mascot";
@@ -120,14 +120,28 @@ export function AssistantButton() {
     setLast({ question, category: category ?? "", rated: false });
   };
   const [typed, setTyped] = React.useState("");
-  const submit = () => {
+  /** waiting for the AI */
+  const [asking, setAsking] = React.useState(false);
+  const submit = async () => {
     const text = typed.trim();
-    if (!text || answer) return;
+    if (!text || answer || asking) return;
     setTyped("");
+    setLast(null);
+    const history = messages.slice(1).slice(-6).map((m) => ({ from: m.from, text: m.text.slice(0, 2000) }));
+    setMessages((m) => [...m, { from: "me", text }]);
+    setAsking(true);
+    const res = await fetch("/api/assistant/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text, history }) }).catch(() => null);
+    const ai: string | undefined = res?.ok ? (await res.json().catch(() => null))?.answer : undefined;
+    setAsking(false);
+    if (ai) {
+      setAnswer({ text: ai, shown: 0 });
+      setLast({ question: text, category: "", rated: false });
+      return;
+    }
+    // no AI: the written answers
     const [best, ...others] = search(text);
     if (best?.sure) {
       setCategory(best.category);
-      setMessages((m) => [...m, { from: "me", text }]);
       setAnswer({ text: best.answer, shown: 0 });
       setLast({ question: best.question, category: best.category, rated: false });
       return;
@@ -135,13 +149,12 @@ export function AssistantButton() {
     setLast(null);
     setCategory(best?.category ?? null);
     const close = [best, ...others].filter(Boolean).slice(0, 3).map((r) => `• ${r.question}`).join("\n");
-    ask(text, close ? `I am not sure. Did you mean one of these? Choose it below.\n${close}` : "I don’t know that one yet. Choose a topic below.");
-    setLast(null);
+    setAnswer({ text: close ? `I am not sure. Did you mean one of these? Choose it below.\n${close}` : "I don’t know that one yet. Choose a topic below.", shown: 0 });
     // kept with the thumbs, so the missing answers can be written later
     void fetch("/api/assistant/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text.slice(0, 200), helpful: false }) }).catch(() => {});
   };
   const bubble = (m: Message, key: React.Key) => (
-    <p key={key} className={m.from === "me" ? "ml-8 self-end rounded-xl bg-primary px-3 py-2 text-primary-foreground" : "mr-8 self-start whitespace-pre-line rounded-xl bg-muted px-3 py-2"}>{m.text}</p>
+    <p key={key} dir="auto" className={m.from === "me" ? "ml-8 self-end rounded-xl bg-primary px-3 py-2 text-primary-foreground" : "mr-8 self-start whitespace-pre-line rounded-xl bg-muted px-3 py-2"}>{m.text}</p>
   );
   const topic = TOPICS.find((t) => t.category === category);
 
@@ -168,6 +181,7 @@ export function AssistantButton() {
           <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-3" aria-live="polite">
             {messages.map(bubble)}
             {answer && bubble({ from: "bot", text: answer.shown ? answer.text.slice(0, answer.shown) : "Typing…" }, "typing")}
+            {asking && bubble({ from: "bot", text: "Typing…" }, "asking")}
             {last && !answer && messages.length > 1 && (
               <div className="flex flex-wrap items-center gap-1">
                 {PLACES[last.category] && <button type="button" className={`${chip} text-primary`} onClick={() => show(PLACES[last.category].path, BUTTONS[last.question] ?? PLACES[last.category].button)}>Show me</button>}
@@ -188,9 +202,10 @@ export function AssistantButton() {
             <div ref={end} />
           </div>
           <div className="flex gap-1 border-t border-border p-2">
-            <input value={typed} dir="auto" maxLength={200} aria-label="Your question" placeholder="Type your question… اكتب سؤالك" onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") submit(); }} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-sm" />
-            <button type="button" className={chip} disabled={!typed.trim() || !!answer} onClick={submit}>Send</button>
+            <input value={typed} dir="auto" maxLength={200} aria-label="Your question" placeholder="Type your question… اكتب سؤالك" onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void submit(); }} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-sm" />
+            <button type="button" className={chip} disabled={!typed.trim() || !!answer || asking} onClick={submit}>Send</button>
           </div>
+          <p className="px-2 pb-1 text-[10px] text-muted-foreground">Typed questions may be sent to Google’s AI. Don’t enter confidential details.</p>
           <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto border-t border-border p-2">
             {topic ? (
               <>

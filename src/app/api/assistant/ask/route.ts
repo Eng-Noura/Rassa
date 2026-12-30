@@ -1,0 +1,59 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { auth } from "@/server/auth/config";
+import { TOPICS } from "@/components/layout/assistant-data";
+
+// The robot's AI answer (Google Gemini). Only the typed question, the last few chat lines and the written help are sent:
+// never project data. Without GEMINI_API_KEY, or on any failure, the chat falls back to its own search.
+
+const schema = z.object({
+  question: z.string().trim().min(1).max(200),
+  history: z.array(z.object({ from: z.enum(["bot", "me"]), text: z.string().max(2000) })).max(6),
+});
+
+const HELP = TOPICS.map((t) => `## ${t.category}\n${t.questions.map(([q, a]) => `Q: ${q}\nA: ${a}`).join("\n")}`).join("\n\n");
+const RULES = `You are the assistant inside Rassa, a steel take-off and nesting app.
+Answer only from the help text below, in the language of the question (Egyptian Arabic for Arabic), briefly, with numbered steps when useful.
+Keep button and screen names in English exactly as written. If the help text does not cover it, say you don't know; never invent buttons, numbers or features.
+
+${HELP}`;
+
+// per server instance: enough to stop one person using up the shared free quota by accident
+const recent = new Map<string, number[]>();
+
+export async function POST(req: NextRequest) {
+  const user = (await auth())?.user;
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return NextResponse.json({ error: "AI is not set up" }, { status: 503 });
+  const parsed = schema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "Invalid" }, { status: 400 });
+
+  const times = (recent.get(user.id) ?? []).filter((t) => Date.now() - t < 60_000);
+  if (times.length >= 8) return NextResponse.json({ error: "Too many questions" }, { status: 429 });
+  recent.set(user.id, [...times, Date.now()]);
+
+  const { question, history } = parsed.data;
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: RULES }] },
+        contents: [...history, { from: "me" as const, text: question }].map((m) => ({ role: m.from === "me" ? "user" : "model", parts: [{ text: m.text }] })),
+      }),
+      signal: AbortSignal.timeout(9_000),
+    });
+    if (!res.ok) {
+      console.error("assistant AI failed", res.status, await res.text());
+      return NextResponse.json({ error: "AI unavailable" }, { status: 503 });
+    }
+    const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+    const answer = data.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("").replace(/\*\*/g, "").trim();
+    return answer ? NextResponse.json({ answer }) : NextResponse.json({ error: "Empty answer" }, { status: 503 });
+  } catch (e) {
+    console.error("assistant AI failed", e);
+    return NextResponse.json({ error: "AI unavailable" }, { status: 503 });
+  }
+}
