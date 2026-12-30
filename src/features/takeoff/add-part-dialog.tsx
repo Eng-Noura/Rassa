@@ -27,6 +27,7 @@ import type { Sketch } from "@/lib/sketch/model";
 import { holeFromCutouts, polygonRegion, rectangleRegion, shapeRegion, sketchFromRegion } from "@/lib/sketch/from-shape";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
+import { MascotNote } from "@/components/ui/mascot";
 import { SizeCards } from "./size-cards";
 import { BranchPanel, emptyBranch, type BranchForm } from "./branch-panel";
 import { developMiter, meanDiameter, miterEdges } from "@/lib/develop/miter";
@@ -350,7 +351,8 @@ export function AddPartDialog({
   // the branch makes new plates, so it is not offered while a part is edited
   const [branchOn, setBranchOn] = React.useState(false);
   const [branch, setBranch] = React.useState<BranchForm>(emptyBranch);
-  const showBranch = tab === "2D" && branchOn && !oneD && !editing;
+  const showBranch = tab === "2D" && branchOn && !oneD && (!editing || !!(editing.geometry as { branch?: unknown }).branch);
+  const savedBranch = (editing?.geometry as { branch?: { form: BranchForm; piece: "branch" | "main" } } | null | undefined)?.branch;
   // the drawing tab stays mounted once opened, so switching tabs keeps the sketch; closing the window drops it
   const [mode, setMode] = React.useState<"size" | "draw">("size");
   const [drawn, setDrawn] = React.useState(false);
@@ -359,7 +361,7 @@ export function AddPartDialog({
   // an edited part: what is stored for it, and the drawing that is open (made again when the sizes change)
   const [stored, setStored] = React.useState<{ id: string; sketch: Sketch | null; dxf: StoredOutline | null } | null>(null);
   const [draft, setDraft] = React.useState<{ key: string; sketch: Sketch; note: string } | null>(null);
-  const canDraw = baseTab === "2D" && (!editing || (editing.partType === "PLATE" && !showElbow && !f.asBar));
+  const canDraw = baseTab === "2D" && (!editing || (editing.partType === "PLATE" && !showElbow && !savedBranch && !f.asBar));
   const drawing = canDraw && mode === "draw";
   const [fullScreen, setFullScreen] = React.useState(false);
   const full = drawing && fullScreen;
@@ -391,6 +393,11 @@ export function AddPartDialog({
     setTemplateName(null);
     setPast({ list: [], i: -1 });
     const bent = (editing?.geometry as { elbow?: ElbowShape } | null | undefined)?.elbow;
+    if (editing && savedBranch) {
+      setBranch({ ...emptyBranch, ...savedBranch.form, name: editing.description, qty: String(editing.qty), material: editing.material ?? "", branchMaterial: "" });
+      setBranchOn(true);
+      return;
+    }
     if (editing && bent) {
       setElbow({ name: editing.description, od: String(bent.od), thk: str(editing.thicknessMm), radius: String(bent.radius), angle: String(bent.angle), gores: String(bent.gores), qty: String(editing.qty), material: editing.material ?? "", side: editing.side, paintSides: String(editing.paintSides), posNo: editing.posNo ?? "", remark: editing.remark ?? "" });
       setElbowOn(true);
@@ -549,7 +556,7 @@ export function AddPartDialog({
   }
 
   const remember = (k: LibraryKey) => setRecent((r) => [k, ...r.filter((x) => x !== k)].slice(0, 8));
-  const current: LibraryKey | null = showBranch ? null : showElbow ? "Elbow" : f.shape === "Custom" ? null : f.shape;
+  const current: LibraryKey | null = showBranch ? "Branch" : showElbow ? "Elbow" : f.shape === "Custom" ? null : f.shape;
 
   // ----- the elbow: several plates, one per segment -----
   const spec = { od: Number(elbow.od), thk: Number(elbow.thk), radius: Number(elbow.radius), angle: Number(elbow.angle), gores: Number(elbow.gores) };
@@ -606,7 +613,7 @@ export function AddPartDialog({
   if (spec3d && bands.length) ({ faces: mesh, lines: cuts } = cutCone(spec3d.d1 / 2, spec3d.d2 / 2, spec3d.h, spec3d.around, spec3d.along));
 
   function pickShape(k: LibraryKey) {
-    if (k === "Branch" && editing) { toast.error("Add a branch as a new part."); return; }
+    if (k === "Branch" && editing && !savedBranch) { toast.error("Add a branch as a new part."); return; }
     setOneD(null);
     setElbowOn(k === "Elbow");
     setBranchOn(k === "Branch");
@@ -625,7 +632,7 @@ export function AddPartDialog({
   function saveTemplate() {
     const name = templateName?.trim();
     if (!name || !current) return;
-    const values: Record<string, unknown> = current === "Elbow" ? { ...elbow } : { ...f };
+    const values: Record<string, unknown> = current === "Elbow" ? { ...elbow } : current === "Branch" ? { ...branch } : { ...f };
     delete values.itemNo;
     setTemplates((t) => [{ name, shape: current, values }, ...t.filter((x) => x.name !== name)]);
     setTemplateName(null);
@@ -633,6 +640,7 @@ export function AddPartDialog({
   }
   function applyTemplate(t: Stored) {
     pickShape(t.shape);
+    if (t.shape === "Branch") { setBranch({ ...emptyBranch, ...(t.values as Partial<BranchForm>) }); return; }
     if (t.shape === "Elbow") setElbow({ ...emptyElbow, ...(t.values as Partial<ElbowForm>) });
     else setF((p) => ({ ...p, ...(t.values as Partial<F>), shape: t.shape as F["shape"] }));
   }
@@ -761,7 +769,7 @@ export function AddPartDialog({
           </div>
         )}
 
-        <div className={cn("grid grid-cols-1 gap-4", baseTab === "2D" && !editing && "lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]")}>
+        <div className={cn("grid grid-cols-1 gap-4", baseTab === "2D" && !editing && (showBranch ? "lg:grid-cols-[18rem_minmax(0,1fr)]" : "lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]"))}>
           {baseTab === "2D" && !editing && (
             <div className="flex min-h-0 flex-col gap-3 lg:h-[min(46rem,calc(95vh-11rem))]">
               {canDraw && (
@@ -776,6 +784,29 @@ export function AddPartDialog({
                 sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? openDrawing : undefined}
                 onCategory={editing ? undefined : pickShape}
+                branchCards={
+                  <div className="space-y-2">
+                    <p className="text-sm font-semibold">Branches</p>
+                    {([["T-Branch", "90°, on centre", { angle: "90", offset: "0" }], ["Angled Branch", "Wye, 45°", { angle: "45", offset: "0" }], ["Offset Branch", "Off the main centre", null], ["Y-Branch", "Coming soon", undefined]] as const).map(([title, note, preset]) => {
+                      const off = Number(branch.offset) !== 0;
+                      const on = showBranch && (title === "Offset Branch" ? off : !off && preset?.angle === branch.angle);
+                      return (
+                        <button key={title} type="button" disabled={preset === undefined} aria-pressed={on}
+                          onClick={() => {
+                            pickShape("Branch");
+                            // the offset card starts at the largest whole offset these sizes allow, at most 50 mm
+                            const room = Math.floor((Number(branch.od) - Number(branch.branchOd)) / 2);
+                            setBranch((b) => ({ ...b, ...(preset ?? { offset: String(room > 0 ? Math.min(50, room) : 50) }) }));
+                          }}
+                          className={cn("flex w-full flex-col items-center gap-1 rounded-lg border p-3 text-xs font-medium disabled:opacity-50", on ? "border-primary bg-primary/10 text-primary" : "border-border hover:bg-muted")}>
+                          <Svg><path d={title === "T-Branch" ? "M2 14h20v7H2zM9 14V3h6v11" : title === "Y-Branch" ? "M10 22v-9L3 5l4-3 5 7 5-7 4 3-7 8v9z" : title === "Angled Branch" ? "M2 14h20v7H2zM7 14l8-11 5 3-6 8" : "M2 14h20v7H2zM14 17V3h6v14"} /></Svg>
+                          {title}
+                          <span className="font-normal text-muted-foreground">{note}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                }
                 sizeCards={(kind, query) => (
                   <SizeCards kind={kind} query={query} od={f.od} wall={f.thk} diameter={diameter} side={side} width={f.width}
                     onPipe={putPipe} onRod={(d) => setDiameter(String(d))} onSquare={(d) => setSide(String(d))}
@@ -790,6 +821,7 @@ export function AddPartDialog({
           {showBranch && (
             <div className="min-w-0 lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1">
               <BranchPanel form={branch} onChange={setBranch} drawingId={drawingId} nextItemNo={nextItemNo}
+                edit={editing && savedBranch ? { id: editing.id, itemNo: editing.itemNo, piece: savedBranch.piece, side: editing.side, paintSides: editing.paintSides, buyWeightKg: editing.buyWeightKg ?? null } : undefined}
                 onAdded={() => { remember("Branch"); onSaved(); onOpenChange(false); }} />
             </div>
           )}
@@ -1153,7 +1185,7 @@ export function AddPartDialog({
           </div>
         </div>
 
-        {touched && "problem" in built && tab !== "2D" && <p className="text-xs text-amber-700 dark:text-amber-300">{built.problem}</p>}
+        {touched && "problem" in built && tab !== "2D" && <MascotNote mood="point">{built.problem}</MascotNote>}
 
         <DialogFooter className="items-center gap-2 border-t border-border pt-3 sm:space-x-0">
           {baseTab === "2D" && !editing && (

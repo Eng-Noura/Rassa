@@ -35,3 +35,10 @@ describe("mapPartInput", () => {
     expect(map({ partType: "PLATE", thicknessMm: 5, geometry: { width: 0.5, length: 1 }, areaFormula: "0.4" }).props).toMatchObject({ cutoutAreaM2: 0.1 });
   });
 });
+
+it("works out a branch plate from the typed sizes", async () => {
+  const { mapPartInput } = await import("./part-input-map");
+  const form = { od: "508", thk: "8", branchOd: "219.1", branchThk: "8.18", length: "300", mainLength: "1000", angle: "90", offset: "0", connection: "saddle" };
+  const out = mapPartInput({ drawingId: "d", itemNo: 1, description: "b", qty: 1, side: "EXTERNAL", paintSides: 2, partType: "PLATE", thicknessMm: 8, geometry: { length: 1, width: 1, branch: { form, piece: "main" } } } as never);
+  expect("geometry" in out && out.geometry && "holes" in out.geometry && out.geometry.holes).toHaveLength(1);
+});

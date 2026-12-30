@@ -23,6 +23,12 @@ export interface BranchPiece { name: "branch" | "main"; thk: number; outline: Pt
 
 const N = 72; // points round the pipe: one every 5°
 
+/** The sizes as typed in the form -> numbers. Used by the screen and by the server, so both work out the same patterns. */
+export function branchSpec(form: Record<string, string>): BranchSpec {
+  const n = (k: string) => Number((form[k] ?? "").replace(",", "."));
+  return { od: n("od"), thk: n("thk"), branchOd: n("branchOd"), branchThk: n("branchThk"), length: n("length"), mainLength: n("mainLength"), angle: n("angle"), offset: n("offset"), position: n("position"), setIn: form.connection === "in" };
+}
+
 export function branchProblem(s: BranchSpec): string {
   if (![s.od, s.thk, s.branchOd, s.branchThk, s.length].every((v) => v > 0)) return "Enter both diameters, both wall thicknesses and the branch length.";
   if (s.thk * 2 >= s.od || s.branchThk * 2 >= s.branchOd) return "A wall must be thinner than half its diameter.";

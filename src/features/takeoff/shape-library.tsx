@@ -17,7 +17,7 @@ const on = "border-primary bg-primary/10 text-primary", off = "border-border hov
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-muted disabled:cursor-default disabled:text-muted-foreground/60 disabled:hover:bg-transparent";
 const Soon = () => <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal text-muted-foreground">Soon</span>;
 
-export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, onCategory, sizeCards, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
+export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, onCategory, branchCards, sizeCards, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
   selected: string;
   icons: Record<LibraryKey, React.ReactNode>;
   /** the steel section library, the profile now typed, and what to do when a size is pressed */
@@ -32,6 +32,8 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   onDraw?: () => void;
   /** opens a sheet metal form as its category is pressed; left out while editing a part */
   onCategory?: (shape: LibraryKey) => void;
+  /** the branch types, listed one under the other beside the 3D view */
+  branchCards?: React.ReactNode;
   /** the size cards of a rod, flat bar, square bar or pipe */
   sizeCards?: (kind: OneD, query: string) => React.ReactNode;
   hide?: LibraryKey;
@@ -94,7 +96,7 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   const grid = "grid grid-cols-3 gap-2 xl:grid-cols-4";
 
   return (
-    <aside className="grid min-h-0 grid-cols-[11rem_minmax(0,1fr)] gap-3" aria-label="Shape library">
+    <aside className={cn("grid min-h-0 gap-3", category === "branches" && !searching ? "grid-cols-[9.5rem_minmax(0,1fr)]" : "grid-cols-[11rem_minmax(0,1fr)]")} aria-label="Shape library">
       <nav className="min-h-0 overflow-y-auto rounded-lg border border-border p-1.5" aria-label="Categories">
         <p className={heading}>Categories</p>
         {nav("basic", "Basic Shapes", <Shapes className="h-4 w-4" />)}
@@ -165,6 +167,8 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
             <div className={grid}>{libraryShapes("basic", query).map((s) => shapeCard(s.shape))}</div>
             {!libraryShapes("basic", query).length && <p className="text-xs text-muted-foreground">No shape matches “{query.trim()}”. Use Manual Drawing for other outlines.</p>}
           </>
+        ) : category === "branches" && branchCards ? (
+          branchCards
         ) : category === "basic" ? (
           <>
             <p className={heading}>Basic Shapes</p>
