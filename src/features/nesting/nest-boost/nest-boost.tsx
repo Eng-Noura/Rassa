@@ -1601,7 +1601,10 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       partsOn += st.parts;
     }
     const util = sheetA > 0 ? (100 * usedA) / sheetA : 0;
-    return { sheets: result.sheets.length, util, waste: Math.max(0, 100 - util), parts: partsOn, left: stillToPlace.reduce((n, x) => n + x.n, 0) };
+    // outline plus holes of every piece; a segmented original is cut as its segments, so it is left out
+    const cutPlacedM = result.sheets.reduce((s, sh) => s + sh.items.reduce((t, it) => t + it.g.per, 0), 0) / 1000;
+    const cutAllM = groups.reduce((s, g) => (g.seg?.role === "parent" ? s : s + g.per * g.qty), 0) / 1000;
+    return { cutPlacedM, cutAllM, sheets: result.sheets.length, util, waste: Math.max(0, 100 - util), parts: partsOn, left: stillToPlace.reduce((n, x) => n + x.n, 0) };
   })();
 
   return (
@@ -1952,11 +1955,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
           {kpi && result && resS && (
             <>
               <ResultSection title="Results summary" hint={`${kpi.sheets} sheet(s) · ${kpi.util.toFixed(1)}% utilization`}>
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
                 <KpiTile icon={<Layers />} label="Sheets required" value={kpi.sheets} hint={kpi.sheets === 1 ? "sheet in this nest" : "sheets in this nest"} />
                 <KpiTile tone="success" icon={<Gauge />} label="Material utilization" value={`${kpi.util.toFixed(1)}%`} progress={kpi.util} />
                 <KpiTile tone="violet" icon={<Recycle />} label="Waste" value={`${kpi.waste.toFixed(1)}%`} hint="unused sheet area" />
                 <KpiTile tone={kpi.left > 0 ? "warning" : "primary"} icon={<PackageCheck />} label="Parts placed" value={kpi.parts} hint={kpi.left > 0 ? `${kpi.left} left to place` : "nothing left to place"} />
+                <KpiTile icon={<Scissors />} label="Cut length" value={`${kpi.cutPlacedM.toFixed(1)} m`} hint={kpi.left > 0 ? `${kpi.cutAllM.toFixed(1)} m for all parts` : "outlines and holes of all pieces"} />
               </div>
               </ResultSection>
               <ResultSection title="Sheets" hint={`${result.sheets.length} sheet(s)`}>
