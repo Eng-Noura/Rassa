@@ -402,13 +402,15 @@ describe("grid capacity (the largest piece the engine can place on a margined sh
     [10, 10, 585],
     [10, 5, 577.5],
     [20, 5, 557.5],
-  ])("cell %i, spacing %i: the formula gives %f and the engine agrees", async (cell, gp, cap) => {
+  ])("cell %i, spacing %i: the formula gives %f, the engine places up to the usable size", async (cell, gp, cap) => {
     expect(gridCapacity(600, 5, gp, cell)).toBeCloseTo(cap, 9);
     const S = makeSettings({ W: 600, H: 300, mg: 5, gp, cell, ro: 0 });
     expect(await places(S, cap, 100)).toBe(true); // exactly the capacity is placed …
-    expect(await places(S, cap + 0.5, 100)).toBe(false); // … half a millimetre more is not ("no free position")
+    expect(await places(S, 590, 100)).toBe(true); // … and so is the whole usable length
+    expect(await places(S, 590.5, 100)).toBe(false);
     expect(await places(S, 100, gridCapacity(300, 5, gp, cell))).toBe(true);
-    expect(await places(S, 100, gridCapacity(300, 5, gp, cell) + 0.5)).toBe(false);
+    expect(await places(S, 100, 290)).toBe(true);
+    expect(await places(S, 100, 290.5)).toBe(false);
   });
 
   it("without spacing the whole usable area is available", () => {

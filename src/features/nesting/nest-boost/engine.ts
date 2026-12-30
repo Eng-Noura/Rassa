@@ -1526,6 +1526,7 @@ interface Mask {
   minR: number;
   maxR: number;
   off: Int32Array;
+  above: Int32Array;
 }
 type MaskCache = Map<string, Mask>;
 interface Slot {
@@ -1574,11 +1575,15 @@ function mask(S: Settings, rc: MaskCache, g: Group, rot: number): Mask {
   if (S.gp > 0) c.stroke(P);
   const d = c.getImageData(0, 0, mw, mh).data;
   const o: number[] = [];
+  const above: number[] = [];
   let minC = mw, maxC = -1, minR = mh, maxR = -1;
   for (let r = 0; r < mh; r++)
     for (let q = 0; q < mw; q++)
       if (d[(r * mw + q) * 4 + 3] > 0) {
         o.push(r * S.GW + q);
+        let n = 0; // cells of the mask directly above this one, without a gap (see `place`)
+        while (r - n - 1 >= 0 && d[((r - n - 1) * mw + q) * 4 + 3] > 0) n++;
+        above.push(n);
         if (q < minC) minC = q;
         if (q > maxC) maxC = q;
         if (r < minR) minR = r;
@@ -1595,8 +1600,11 @@ function mask(S: Settings, rc: MaskCache, g: Group, rot: number): Mask {
     const t = o[i];
     o[i] = o[j];
     o[j] = t;
+    const u = above[i]!;
+    above[i] = above[j]!;
+    above[j] = u;
   }
-  const m: Mask = { mw, mh, pad, minC, maxC, minR, maxR, off: Int32Array.from(o) };
+  const m: Mask = { mw, mh, pad, minC, maxC, minR, maxR, off: Int32Array.from(o), above: Int32Array.from(above) };
   rc.set(k, m);
   return m;
 }
@@ -1614,7 +1622,34 @@ function freeOf(sh: Sheet): number {
   return f;
 }
 
-function place(S: Settings, rc: MaskCache, sh: Sheet, g: Group, rots: number[]): Slot | null {
+/** Per grid: how many taken cells start at each cell, going down its column (0 = free). */
+const RUNS = new WeakMap<Uint8Array, Int32Array>();
+/** Recomputes columns x0..x1 from row `yMax` up to the first row. */
+function fillRuns(S: Settings, G: Uint8Array, run: Int32Array, x0: number, x1: number, yMax: number) {
+  for (let y = Math.min(yMax, S.GH - 1); y >= 0; y--)
+    for (let x = x0; x <= x1; x++) {
+      const i = y * S.GW + x;
+      run[i] = G[i] ? 1 + (y + 1 < S.GH ? run[i + S.GW]! : 0) : 0;
+    }
+}
+function runsOf(S: Settings, G: Uint8Array): Int32Array {
+  let run = RUNS.get(G);
+  if (!run) {
+    run = new Int32Array(G.length);
+    fillRuns(S, G, run, 0, S.GW - 1, S.GH - 1);
+    RUNS.set(G, run);
+  }
+  return run;
+}
+
+/** Per grid and mask: the first position not yet ruled out. A sheet only fills up, so earlier ones stay taken. */
+const FROM = new WeakMap<Uint8Array, Map<Mask, [number, number]>>();
+
+async function place(
+  S: Settings, rc: MaskCache, sh: Sheet, g: Group, rots: number[],
+  /** called between grid columns, so one long search on a big sheet does not freeze the page */
+  pause: () => Promise<void>, stop: () => boolean,
+): Promise<Slot | null> {
   let best: Slot | null = null;
   const free = freeOf(sh);
   for (const rot of rots) {
@@ -1623,30 +1658,43 @@ function place(S: Settings, rc: MaskCache, sh: Sheet, g: Group, rots: number[]):
     if (m.off.length > free) continue; // more cells than the sheet has left: it can't fit, skip the scan
     const G = sh.grid as Uint8Array;
     const o = m.off;
+    const run = runsOf(S, G);
     // gx/gy are the mask box's origin; only the occupied cells (minC..maxC / minR..maxR) must
     // stay inside the grid, so the origin may sit a few cells outside it (empty padding).
     const lim = Math.min(best ? best.sc - (m.maxC + 1) : 1e9, S.GW - 1 - m.maxC);
-    for (let gx = -m.minC; gx <= lim; gx++) {
+    let seen = FROM.get(G);
+    if (!seen) FROM.set(G, (seen = new Map()));
+    const [fromX, fromY] = seen.get(m) ?? [-m.minC, -m.minR];
+    let gx = fromX;
+    for (; gx <= lim; gx++) {
+      await pause();
+      if (stop()) return null;
       let f = -Infinity;
-      for (let gy = -m.minR; gy <= S.GH - 1 - m.maxR; gy++) {
+      for (let gy = gx === fromX ? fromY : -m.minR; gy <= S.GH - 1 - m.maxR; ) {
         const b = gy * S.GW + gx;
-        let ok = true;
-        for (let k = 0; k < o.length; k++)
-          if (G[b + o[k]]) {
-            ok = false;
+        let skip = 0;
+        for (let k = 0; k < o.length; k++) {
+          const taken = run[b + o[k]!]!;
+          if (taken) {
+            // every position down to here still has a cell of the mask on this same taken stretch: jump over them all
+            skip = taken + m.above[k]!;
             break;
           }
-        if (ok) {
+        }
+        gy += skip;
+        if (!skip) {
           f = gy;
           break;
         }
       }
       if (f > -Infinity) {
+        seen.set(m, [gx, f]);
         const sc = gx + m.maxC + 1;
         if (!best || sc < best.sc || (sc === best.sc && f < best.gy)) best = { sc, gx, gy: f, rot, m };
         break;
       }
     }
+    if (gx > lim && gx > fromX) seen.set(m, [gx, -m.minR]);
   }
   return best;
 }
@@ -1654,13 +1702,36 @@ function place(S: Settings, rc: MaskCache, sh: Sheet, g: Group, rots: number[]):
 function commit(S: Settings, sh: Sheet, g: Group, b: Slot) {
   const b0 = b.gy * S.GW + b.gx;
   const left = freeOf(sh); // counted before the cells are taken
-  for (const k of b.m.off) (sh.grid as Uint8Array)[b0 + k] = 1;
+  const G = sh.grid as Uint8Array;
+  for (const k of b.m.off) G[b0 + k] = 1;
+  const run = RUNS.get(G);
+  if (run) fillRuns(S, G, run, b.gx + b.m.minC, b.gx + b.m.maxC, b.gy + b.m.maxR);
   FREE.set(sh, left - b.m.off.length);
   sh.used = Math.max(sh.used, b.sc);
   sh.items.push({ g, rot: b.rot, x: S.x0 + (b.gx + b.m.pad) * S.cell, y: S.x0 + (b.gy + b.m.pad) * S.cell });
 }
 
 const tick = () => new Promise<void>((r) => setTimeout(r));
+
+/**
+ * For an EMPTY sheet only: the grid rounds a part up to whole cells, so one within a cell or two of the usable size
+ * finds no position although it fits. Puts it in the corner by its real size. false = it really does not fit.
+ */
+function placeInCorner(S: Settings, sh: Sheet, g: Group, rots: number[]): boolean {
+  const uw = S.W - 2 * S.mg;
+  const uh = S.H - 2 * S.mg;
+  const fits = rots
+    .map((rot) => ({ rot, ...rotBox(g, rot) }))
+    .filter((b) => b.w <= uw + 0.01 && b.h <= uh + 0.01)
+    .sort((a, b) => a.w - b.w)[0];
+  if (!fits) return false;
+  sh.items.push({ g, rot: fits.rot, x: S.mg, y: S.mg });
+  const seed = seedOf(S, sh); // marks its cells, so smaller parts can still use the rest of the sheet
+  sh.grid = seed.grid;
+  sh.used = seed.used;
+  FREE.delete(sh);
+  return true;
+}
 
 /** True when two settings share the same sheet grid (size, margin, spacing, cell), so parts can be added to an existing nest. */
 export function sameSheetSettings(a: Settings, b: Settings): boolean {
@@ -1719,13 +1790,16 @@ async function attempt(
     last = performance.now();
     progress?.(n, items.length);
   };
+  const pause = () => breathe(current);
+  let current = 0;
   for (let n = 0; n < items.length; n++) {
     const g = items[n];
+    current = n;
     let ok = false;
     for (const sh of sheets) {
       const bad = failed.get(sh);
       if (bad?.has(g)) continue;
-      const b = place(S, rc, sh, g, rots);
+      const b = await place(S, rc, sh, g, rots, pause, stop);
       if (b) {
         commit(S, sh, g, b);
         ok = true;
@@ -1740,11 +1814,10 @@ async function attempt(
       if (sheets.length - seeds.length >= maxSheets) un.push(g); // no more sheets of this source: the part waits for the next one
       else {
         const sh: Sheet = { grid: new Uint8Array(S.GW * S.GH), items: [], used: 0, th: 0, material: "" };
-        const b = place(S, rc, sh, g, rots);
-        if (b) {
-          commit(S, sh, g, b);
-          sheets.push(sh);
-        } else un.push(g);
+        const b = await place(S, rc, sh, g, rots, pause, stop);
+        if (b) commit(S, sh, g, b);
+        if (b || (!stop() && placeInCorner(S, sh, g, rots))) sheets.push(sh);
+        else un.push(g);
       }
     } else if (!ok) un.push(g);
     if (stop()) {
@@ -2165,6 +2238,8 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       dun.push(...best.un);
     }
   }
+  // parts left over because the user pressed Stop were never tried: do not report them as "no free position"
+  if (o.shouldStop()) for (const g of dun) unWhy[g.sn] ??= "stopped before it was placed — run Optimise again";
   const out = cur(null);
   out.sheets.forEach((s) => delete s.grid);
   o.onProgress?.(1);
