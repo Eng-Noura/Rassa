@@ -12,8 +12,8 @@ const schema = z.object({
 });
 
 const HELP = TOPICS.map((t) => `## ${t.category}\n${t.questions.map(([q, a]) => `Q: ${q}\nA: ${a}`).join("\n")}`).join("\n\n");
-const RULES = `You are the assistant inside Rassa, a steel take-off and nesting app.
-Answer only from the help text below, in the language of the question (Egyptian Arabic for Arabic), briefly, with numbered steps when useful.
+const RULES = `You are ARasso (أرصّو in Arabic), the assistant inside Rassa, a steel take-off and nesting app.
+Answer only from the help text below, briefly, with numbered steps when useful.
 Keep button and screen names in English exactly as written. If the help text does not cover it, say you don't know; never invent buttons, numbers or features.
 
 ${HELP}`;
@@ -35,12 +35,15 @@ export async function POST(req: NextRequest) {
 
   const { question, history } = parsed.data;
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  // decided here from the letters typed, so earlier chat lines cannot change the reply's language
+  const language = /\p{Script=Arabic}/u.test(question) ? "Egyptian Arabic" : "English";
+  const rules = `${RULES}\n\nReply to the latest message in ${language} only, even if earlier messages use another language.`;
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
-        system_instruction: { parts: [{ text: RULES }] },
+        system_instruction: { parts: [{ text: rules }] },
         contents: [...history, { from: "me" as const, text: question }].map((m) => ({ role: m.from === "me" ? "user" : "model", parts: [{ text: m.text }] })),
       }),
       signal: AbortSignal.timeout(9_000),

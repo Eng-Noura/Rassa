@@ -158,3 +158,23 @@ body {
   .splash-logo, .splash-spark { animation: none; }
   .splash-beam { display: none; }
 }
+
+/* ── Assistant robot: floats above its own shadow ── */
+@keyframes mascot-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+@keyframes mascot-shadow {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.72); opacity: 0.55; }
+}
+.mascot-float { animation: mascot-float 3s ease-in-out infinite; }
+.mascot-shadow {
+  position: absolute; left: 18%; right: 18%; bottom: -8px; height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgb(2 12 32 / 0.4), transparent);
+  animation: mascot-shadow 3s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mascot-float, .mascot-shadow { animation: none; }
+}
