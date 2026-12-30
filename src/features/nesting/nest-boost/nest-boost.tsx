@@ -3,6 +3,7 @@ import * as React from "react";
 import { useImportMode } from "../import-mode-dialog";
 import { createPortal } from "react-dom";
 import { Sparkles, Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useTakeoffProject } from "@/features/takeoff/project-context";
 import { Button } from "@/components/ui/button";
@@ -89,6 +90,9 @@ import { ManualPartDialog } from "./components/manual-part-dialog";
 const DEFAULT_MSG =
   "SolidWorks: export the flat pattern / drawing to DXF (File → Save As → DXF). .sldprt can't be read directly.";
 
+/** Rows of the part list drawn at once. */
+const PART_PAGE = 50;
+
 export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const { projectId, nestingQueue, clearNestingQueue, workspaceId, workspaceLabel } = useTakeoffProject();
   // Rows added / increased by the last import, highlighted in the parts table for a few seconds.
@@ -98,6 +102,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const [fTh, setFTh] = React.useState("");
   const [fMat, setFMat] = React.useState("");
   const [fLeft, setFLeft] = React.useState<"" | "left" | "done" | "seg">("");
+  // the part list draws one page at a time: thousands of rows with pictures would freeze the screen
+  const [partPage, setPartPage] = React.useState(0);
   // the auto-save handle, for effects declared before it (filled once it exists, below)
   const autosaveRef = React.useRef<ReturnType<typeof useNestingAutosave> | null>(null);
   const newIdsTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -283,6 +289,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     setNewIds(new Set(ids));
     if (newIdsTimer.current) clearTimeout(newIdsTimer.current);
     newIdsTimer.current = setTimeout(() => setNewIds(new Set()), 8000);
+    const at = groupsRef.current.findIndex((g) => g.id === ids[0]);
+    if (at >= 0) setPartPage(Math.floor(at / PART_PAGE));
     setTimeout(() => {
       const els = Array.from(document.querySelectorAll<HTMLElement>(`[data-part-row="${ids[0]}"]`));
       els.find((el) => el.offsetParent !== null)?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1332,6 +1340,19 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       (!eMat || (eMat === "__none__" ? !g.material : g.material === eMat)) &&
       (!fLeft || (fLeft === "seg" ? needsSplit(g) : fLeft === "left" ? leftOf(g, placed) > 0 : leftOf(g, placed) <= 0)),
   );
+  const lastPage = Math.max(0, Math.ceil(visible.length / PART_PAGE) - 1);
+  const page = Math.min(partPage, lastPage);
+  const pageRows = visible.slice(page * PART_PAGE, (page + 1) * PART_PAGE);
+  // counted once, not once per option of the filter lists
+  const tally = <K,>(key: (g: (typeof groups)[number]) => K) => groups.reduce((m, g) => m.set(key(g), (m.get(key(g)) ?? 0) + 1), new Map<K, number>());
+  const nameCount = tally((g) => g.name), thCount = tally((g) => g.th), matCount = tally((g) => g.material || "");
+  const pager = visible.length > PART_PAGE && (
+    <div className="my-2 flex items-center justify-center gap-3 text-xs">
+      <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPartPage(page - 1)}>Previous</Button>
+      <span className="tabular-nums">{page * PART_PAGE + 1}–{page * PART_PAGE + pageRows.length} of {visible.length}</span>
+      <Button size="sm" variant="outline" disabled={page === lastPage} onClick={() => setPartPage(page + 1)}>Next</Button>
+    </div>
+  );
   const filtersOn = !!(eFile || eTh || eMat || fLeft);
   const clearFilters = () => {
     setFFile("");
@@ -2079,13 +2100,22 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
             </div>
           )}
 
+          {/* the parts too big for their sheets, one press away */}
+          {(fLeft === "seg" || groups.some(needsSplit)) && (
+            <Button size="sm" variant={fLeft === "seg" ? "default" : "outline"} aria-pressed={fLeft === "seg"}
+              className={cn("mb-2", fLeft !== "seg" && "border-amber-500 text-amber-700 dark:text-amber-300")}
+              onClick={() => setFLeft(fLeft === "seg" ? "" : "seg")}>
+              <Scissors /> {fLeft === "seg" ? "Show all parts" : `Needs segmentation (${groups.filter(needsSplit).length})`}
+            </Button>
+          )}
+
           {groups.length > 0 && (
             <div className="mb-3 grid grid-cols-2 gap-2 rounded-lg border border-border bg-secondary/30 p-2 md:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] xl:items-end">
               <Field label="Description">
                 <select className={selectCls} value={eFile} onChange={(e) => setFFile(e.target.value)}>
                   <option value="">All parts ({counts.parts.rows})</option>
                   {fileOpts.map((n) => (
-                    <option key={n} value={n}>{n} ({groups.filter((g) => g.name === n).length})</option>
+                    <option key={n} value={n}>{n} ({nameCount.get(n)})</option>
                   ))}
                 </select>
               </Field>
@@ -2094,7 +2124,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   <option value="">All thicknesses</option>
                   {thOpts.map((t) => (
                     <option key={t} value={String(t)}>
-                      {t ? `${t} mm` : "Unknown (?)"} ({groups.filter((g) => g.th === t).length})
+                      {t ? `${t} mm` : "Unknown (?)"} ({thCount.get(t)})
                     </option>
                   ))}
                 </select>
@@ -2104,7 +2134,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   <option value="">All materials</option>
                   {matOpts.map((m) => (
                     <option key={m || "__none__"} value={m || "__none__"}>
-                      {m || "— none —"} ({groups.filter((g) => (g.material || "") === m).length})
+                      {m || "— none —"} ({matCount.get(m)})
                     </option>
                   ))}
                 </select>
@@ -2154,7 +2184,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                     <tr className="text-left text-muted-foreground">
                       <th className="p-1">
                         <Checkbox
-                          aria-label="Select all shown parts"
+                          aria-label="Select all {visible.length} filtered parts"
                           checked={
                             visible.every((g) => checked.has(g.id))
                               ? true
@@ -2187,7 +2217,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                     </tr>
                   </thead>
                   <tbody>
-                    {visible.map((g) => (
+                    {pageRows.map((g) => (
                       <tr key={g.id} data-part-row={g.id} className={`border-t border-border transition-colors duration-700 ${rowTint(g)}`}>
                         <td className="p-1">{rowChecked(g)}</td>
                         <td className="p-1 font-semibold">#{snText(g)}</td>
@@ -2229,7 +2259,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
               <div className="space-y-2 md:hidden">
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Checkbox
-                    aria-label="Select all shown parts"
+                    aria-label="Select all {visible.length} filtered parts"
                     checked={
                       visible.every((g) => checked.has(g.id))
                         ? true
@@ -2245,9 +2275,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       })
                     }
                   />
-                  Select all shown
+                  Select all {visible.length} filtered
                 </label>
-                {visible.map((g) => (
+                {pageRows.map((g) => (
                   <div key={g.id} data-part-row={g.id} className={`rounded-lg border border-border p-3 transition-colors duration-700 ${rowTint(g)}`}>
                     <div className="flex items-center gap-2">
                       {rowChecked(g)}
@@ -2282,6 +2312,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                   </div>
                 ))}
               </div>
+              {pager}
             </>
           )}
                     </div>
