@@ -1421,3 +1421,19 @@ model PaymentRequest {
   @@index([couponId])
   @@map("payment_requests")
 }
+
+/// A project someone sent, waiting in the other person's inbox. `file` is the project as it was when sent.
+model ProjectTransfer {
+  id            String    @id @default(cuid())
+  toUserId      String
+  fromName      String
+  projectName   String
+  projectNumber String
+  status        String    @default("PENDING") // PENDING | REJECTED | ACCEPTED
+  file          Bytes
+  createdAt     DateTime  @default(now())
+  respondedAt   DateTime?
+
+  @@index([toUserId, status])
+  @@map("project_transfers")
+}

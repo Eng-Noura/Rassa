@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { ProjectInbox } from "./project-inbox";
 import { useRouter } from "next/navigation";
 import { ColumnDef } from "@tanstack/react-table";
 import { Plus, Pencil, Trash2, FolderKanban, Copy, FolderOpen, Send, Download, Upload } from "lucide-react";
@@ -88,7 +89,7 @@ export function ProjectsView({ canCreate, canEdit, canDelete }: { canCreate: boo
     const data = await res?.json().catch(() => null);
     setSendBusy(false);
     if (!res?.ok) { toast.error(data?.error ?? "Failed to send the project"); return; }
-    toast.success(`A copy was sent to ${data.name}`);
+    toast.success(`Sent to ${data.name}. It is in their inbox.`);
     setSending(null);
   }
 
@@ -153,6 +154,7 @@ export function ProjectsView({ canCreate, canEdit, canDelete }: { canCreate: boo
         <SearchBar value={search} onChange={setSearch} placeholder="Search projects…" />
         {canCreate && (
           <div className="flex gap-2">
+            <ProjectInbox />
             <input ref={fileInput} type="file" accept=".rassa" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void handleImport(f); }} />
             <Button variant="outline" onClick={() => fileInput.current?.click()}><Upload className="h-4 w-4" /> Import Project</Button>
             <Button onClick={() => { setNaming({ project: null }); setName(""); }}><Plus className="h-4 w-4" /> New Project</Button>
@@ -183,7 +185,7 @@ export function ProjectsView({ canCreate, canEdit, canDelete }: { canCreate: boo
         <DialogContent>
           <DialogHeader><DialogTitle>Send to user</DialogTitle></DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Puts an independent copy of &quot;{sending?.name}&quot; (Part List and nests, without the estimate) in their account. Changes in one never affect the other.
+            Sends &quot;{sending?.name}&quot; as it is now (Part List and nests, without the estimate) to their inbox. Once accepted, it is their own copy.
           </p>
           <Input type="email" placeholder="Their email in Rassa" aria-label="Email" value={email} onChange={(e) => setEmail(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") handleSend(); }} />
