@@ -2,7 +2,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { ColumnDef } from "@tanstack/react-table";
-import { Plus, Pencil, Trash2, FolderKanban, Copy, FolderOpen } from "lucide-react";
+import { Plus, Pencil, Trash2, FolderKanban, Copy, FolderOpen, Send, Download, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -73,6 +73,36 @@ export function ProjectsView({ canCreate, canEdit, canDelete }: { canCreate: boo
     window.location.reload();
   }
 
+  const [sending, setSending] = React.useState<ProjectRow | null>(null);
+  const [email, setEmail] = React.useState("");
+  const [sendBusy, setSendBusy] = React.useState(false);
+
+  async function handleSend() {
+    if (!sending || !email.trim() || sendBusy) return;
+    setSendBusy(true);
+    const res = await fetch(`/api/projects/${sending.id}/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: email.trim() }),
+    }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    setSendBusy(false);
+    if (!res?.ok) { toast.error(data?.error ?? "Failed to send the project"); return; }
+    toast.success(`A copy was sent to ${data.name}`);
+    setSending(null);
+  }
+
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  async function handleImport(file: File) {
+    // the host refuses larger uploads before they reach the server
+    if (file.size > 4_400_000) { toast.error("This project file is over 4.4 MB, too large to upload. Use Send to user instead."); return; }
+    const res = await fetch("/api/projects/import", { method: "POST", body: file }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    if (!res?.ok) { toast.error(data?.error ?? "Failed to import the project"); return; }
+    toast.success(`Imported: ${data.name}`);
+    window.location.reload();
+  }
+
   async function handleDuplicate() {
     if (!duplicating || dupName.trim().length < 2) return;
     setDupLoading(true);
@@ -108,6 +138,8 @@ export function ProjectsView({ canCreate, canEdit, canDelete }: { canCreate: boo
         <div className="flex justify-end gap-1">
           <Button variant="ghost" size="icon" title="Open" onClick={() => open(row.original.id)}><FolderOpen className="h-4 w-4" /></Button>
           {canEdit && <Button variant="ghost" size="icon" title="Rename" onClick={() => { setNaming({ project: row.original }); setName(row.original.name); }}><Pencil className="h-4 w-4" /></Button>}
+          <Button variant="ghost" size="icon" title="Export project file" aria-label="Export project file" asChild><a href={`/api/projects/${row.original.id}/export`} download><Download className="h-4 w-4" /></a></Button>
+          {canCreate && <Button variant="ghost" size="icon" title="Send to user" aria-label="Send to user" onClick={() => { setSending(row.original); setEmail(""); }}><Send className="h-4 w-4" /></Button>}
           {canCreate && <Button variant="ghost" size="icon" title="Duplicate" onClick={() => { setDuplicating(row.original); setDupName(`${row.original.name} (copy)`); }}><Copy className="h-4 w-4" /></Button>}
           {canDelete && <Button variant="ghost" size="icon" title="Delete" className="text-destructive" onClick={() => setDeleting(row.original)}><Trash2 className="h-4 w-4" /></Button>}
         </div>
@@ -119,7 +151,13 @@ export function ProjectsView({ canCreate, canEdit, canDelete }: { canCreate: boo
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <SearchBar value={search} onChange={setSearch} placeholder="Search projects…" />
-        {canCreate && <Button onClick={() => { setNaming({ project: null }); setName(""); }}><Plus className="h-4 w-4" /> New Project</Button>}
+        {canCreate && (
+          <div className="flex gap-2">
+            <input ref={fileInput} type="file" accept=".rassa" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void handleImport(f); }} />
+            <Button variant="outline" onClick={() => fileInput.current?.click()}><Upload className="h-4 w-4" /> Import Project</Button>
+            <Button onClick={() => { setNaming({ project: null }); setName(""); }}><Plus className="h-4 w-4" /> New Project</Button>
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -141,6 +179,21 @@ export function ProjectsView({ canCreate, canEdit, canDelete }: { canCreate: boo
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <Dialog open={!!sending} onOpenChange={(v) => !v && setSending(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Send to user</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Puts an independent copy of &quot;{sending?.name}&quot; (Part List and nests, without the estimate) in their account. Changes in one never affect the other.
+          </p>
+          <Input type="email" placeholder="Their email in Rassa" aria-label="Email" value={email} onChange={(e) => setEmail(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") handleSend(); }} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSending(null)}>Cancel</Button>
+            <Button onClick={handleSend} disabled={sendBusy || !email.trim()}>{sendBusy ? "Sending…" : "Send copy"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!duplicating} onOpenChange={(v) => !v && setDuplicating(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Duplicate project</DialogTitle></DialogHeader>

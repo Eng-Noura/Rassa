@@ -45,6 +45,8 @@ const plateSchema = z.object({
     // the real outline without a DXF. Without it the part would stay "needs a DXF" and never reach the nest.
     // A segmented elbow is ONE part: its sizes (mm) are kept and the server works the plate out from them
     elbow: z.object({ od: z.number().positive(), radius: z.number().positive(), angle: z.number().positive().max(180), gores: z.number().int().min(2).max(30) }).optional().nullable(),
+    // one plate of a branch joint: the sizes as typed, and which of the two plates this is
+    branch: z.object({ form: z.record(z.string(), z.string().max(200)), piece: z.enum(["branch", "main"]) }).optional().nullable(),
     nestShape: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("circle"), d: z.number().positive(), hole: z.number().positive().optional() }),
       z.object({ kind: z.literal("triangle"), a: z.number().positive(), b: z.number().positive(), angle: z.number().positive().lt(180), hole: z.number().positive().optional() }),

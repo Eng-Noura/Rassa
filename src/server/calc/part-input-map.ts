@@ -4,6 +4,7 @@
  */
 import { conePieces, isSplit } from "@/lib/develop/cone";
 import { elbowPlate } from "@/lib/develop/elbow";
+import { branchPieces, branchSpec } from "@/lib/develop/branch";
 import type { TakeoffPartInputData } from "../validators/takeoff";
 import { normalizePlateDimensions, type SectionInput } from "../validators/part-model";
 import { evalFormula } from "./formula";
@@ -53,6 +54,20 @@ export function mapPartInput(input: TakeoffPartInputData) {
         return { partType: "FLAT_BAR" as const, common, materialName, section, props: { lengthMm: mToMm(g.length) } };
       }
       const vars = { width: g.width, length: g.length, thk: input.thicknessMm, qty: input.qty };
+      if (g.branch) {
+        const piece = branchPieces(branchSpec(g.branch.form)).find((p) => p.name === g.branch!.piece);
+        if (!piece) throw new Error("SHAPE_INVALID");
+        const size = normalizePlateDimensions(piece.w, piece.h);
+        const gross = roundAreaM2((size.lengthMm * size.widthMm) / 1e6);
+        const net = Math.min(gross, roundAreaM2(piece.areaM2));
+        const props = { ...size, thicknessMm: input.thicknessMm, shape: "CUSTOM" as const, grossAreaM2: gross, cutoutAreaM2: Math.max(0, roundAreaM2(gross - net)) };
+        const loop = (l: [number, number][]) => l.map(([x, y]) => ({ x, y }));
+        const geometry = {
+          source: "SHAPE" as const, outline: loop(piece.outline), holes: piece.holes.map(loop), extentXMm: piece.w, extentYMm: piece.h,
+          shapeParams: { kind: "CUSTOM" as const, branch: g.branch, areaFormula: String(net) },
+        };
+        return { partType: "PLATE" as const, common, materialName, props, geometry };
+      }
       if (g.elbow) {
         const e = elbowPlate({ ...g.elbow, thk: input.thicknessMm });
         const gross = roundAreaM2((e.lengthMm * e.widthMm) / 1e6);

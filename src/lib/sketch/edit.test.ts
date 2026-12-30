@@ -1,7 +1,8 @@
+import { snapAt } from "./snap";
 import { describe, expect, it } from "vitest";
 import { make_gcs_wrapper } from "@salusoft89/planegcs";
 import { derived } from "@/lib/geometry/exact-geometry";
-import { addArc, addCircle, addConstraint, addLine, addRectangle, chamfer, fillet, mirror, move, remove, rotate, setAsOrigin, trim, type Edit } from "./edit";
+import { addArc, addCircle, addConstraint, addLine, addRectangle, chamfer, fillet, mirror, move, remove, rotate, setAsOrigin, trim, type Edit, fence, extend, onRules } from "./edit";
 import { ORIGIN, SketchSchema, emptySketch, type Sketch } from "./model";
 import { sketchProfile } from "./profile";
 import { solveSketch, type Gcs } from "./solve";
@@ -118,5 +119,44 @@ describe("drawing tools", () => {
     const out = solveSketch(await gcs(), s).sketch;
     expect(out.points[0].y).toBeCloseTo(0, 9);
     expect(remove(out, [out.entities[0].id])).toEqual(emptySketch());
+  });
+});
+
+describe("fence trim", () => {
+  it("trims every line the pointer is dragged across", () => {
+    let s = emptySketch();
+    for (const [a, b] of [[[0, 0], [0, 100]], [[100, 0], [100, 100]], [[-20, 50], [120, 50]], [[-20, 20], [120, 20]]] as [[number, number], [number, number]][]) {
+      const made = addLine(s, a, b);
+      if (made.ok) s = made.sketch;
+    }
+    // down the right-hand side: cuts off the two overhanging ends
+    const cut = fence(s, [110, 90], [110, 0]);
+    expect(cut.trimmed).toBe(2);
+    expect(cut.sketch.points.some((p) => p.x === 120)).toBe(false);
+    expect(cut.sketch.entities).toHaveLength(4);
+    expect(fence(s, [300, 0], [400, 100]).trimmed).toBe(0);
+  });
+});
+
+describe("ends on a shape", () => {
+  const draw = (...lines: [[number, number], [number, number]][]) =>
+    lines.reduce((s, [a, b]) => { const made = addLine(s, a, b); return made.ok ? made.sketch : s; }, emptySketch());
+
+  it("snaps onto a line, ties the end to it, and trim sees it", () => {
+    const base = draw([[0, 100], [300, 100]]);
+    const snap = snapAt(base, [123.4, 102], { reach: 5, grid: 10 });
+    expect(snap).toMatchObject({ kind: "on", at: [123.4, 100] });
+    const s = draw([[0, 100], [300, 100]], [[50, 0], snap.at]);
+    expect(onRules(s, [s.entities[1]!.id])).toHaveLength(1);
+    const cut = trim(s, s.entities[0]!.id, [250, 100]);
+    expect(cut.ok && cut.sketch.entities).toHaveLength(2);
+    expect(cut.ok && cut.sketch.points.some((p) => p.x === 300)).toBe(false);
+  });
+  it("extends a line to the next shape", () => {
+    const s = draw([[0, 0], [50, 0]], [[200, -50], [200, 50]]);
+    const made = extend(s, s.entities[0]!.id, [48, 0]);
+    expect(made.ok && made.sketch.points.map((p) => p.x)).toContain(200);
+    expect(made.ok && made.sketch.points.map((p) => p.x)).not.toContain(50);
+    expect(extend(s, s.entities[0]!.id, [1, 0]).ok).toBe(false);
   });
 });

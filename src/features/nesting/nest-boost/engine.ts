@@ -1458,7 +1458,8 @@ export function path(g: Group, rot: number, dx: number, dy: number): Path2D {
   return P;
 }
 
-export const partColor = (g: Group) => `hsl(${(((g.cid ?? g.id) * 67) % 360)} 60% 55%)`;
+/** Steel grey; the shade differs a little from part to part so neighbours can still be told apart. */
+export const partColor = (g: Group) => `hsl(212 12% ${58 + (((g.cid ?? g.id) * 7) % 16)}%)`;
 
 /** Two identical right/any triangles nested as one rectangle-ish pair. */
 export function pairOf(g: Group, common: boolean, gap: number): Group | null {
@@ -2125,6 +2126,39 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
         best = { ...best, sheets: tidy };
       }
     }
+    // rectangles mixed with other shapes: the grid leaves part-sized holes between the rectangles. Lay the rectangles out
+    // exactly first, fill the space left with the other parts, and keep that where it needs fewer sheets or less length
+    const rects = sub.filter((g) => isRect(g, 0));
+    if (best && !seedIdx.length && rects.length && rects.length < sub.length && !o.shouldStop()) {
+      const tidy = tidyRectangles(S, rects, R);
+      if (tidy) {
+        const rest = sub.filter((g) => !isRect(g, 0)).sort((a, b) => b.area - a.area);
+        const r = await attempt(S, rc, rest, R, o.shouldStop, tidy.map((x) => seedOf(S, x)));
+        const last = (list: Sheet[]) => list[list.length - 1]!.used;
+        const better = best.un.length > 0 || r.sheets.length < best.sheets.length || (r.sheets.length === best.sheets.length && last(r.sheets) < last(best.sheets));
+        if (!r.un.length && !o.shouldStop() && better) {
+          for (const x of r.sheets) {
+            x.th = th;
+            x.material = material;
+            if (lc.marks) { x.mg = S.mg; x.gp = S.gp; }
+          }
+          best = { ...r, sheets: r.sheets };
+        }
+      }
+    }
+    // one shape repeated: straight columns replace the searched layout when they need fewer sheets or less length
+    if (best && !seedIdx.length && !o.shouldStop()) {
+      const cols = columnSheets(S, sub, R);
+      const end = (list: Sheet[]) => Math.max(0, ...list[list.length - 1]!.items.map((x) => bbox(sides(x).o)[2]));
+      if (cols && (best.un.length || cols.length < best.sheets.length || (cols.length === best.sheets.length && end(cols) < end(best.sheets) - 1))) {
+        for (const x of cols) {
+          x.th = th;
+          x.material = material;
+          if (lc.marks) { x.mg = S.mg; x.gp = S.gp; }
+        }
+        best = { ...best, sheets: cols, un: [] };
+      }
+    }
     if (best) {
       seedIdx.forEach((bi, j) => replaced.set(bi, best!.sheets[j]));
       done.push(...best.sheets.slice(seedIdx.length));
@@ -2154,6 +2188,61 @@ export function tidyRectangles(S: Settings, parts: Group[], rots: number[]): She
     // as in the searched sheets: the right-most grid column that is taken
     used: Math.max(...list.map((p) => Math.ceil((p.col + (p.turned ? sizes[p.i].h : sizes[p.i].w)) / UNIT / S.cell))),
   }));
+}
+
+/**
+ * Many copies of one non-rectangular part, in straight columns filled from the left. A unit is one part, or a part and
+ * its 180° twin fitted against it; the units repeat on a grid, every part the spacing apart. null = does not apply.
+ */
+export function columnSheets(S: Settings, parts: Group[], rots: number[]): Sheet[] | null {
+  const g = parts[0];
+  if (!g || parts.length < 2 || S.gp < 0.01 || isRect(g, 0) || parts.some((p) => p !== g)) return null;
+  type Unit = Item[];
+  const box = (u: Unit) => bbox(u.flatMap((it) => sides(it).o));
+  const move = (u: Unit, dx: number, dy: number): Unit => u.map((it) => ({ ...it, x: it.x + dx, y: it.y + dy }));
+  const home = (u: Unit) => { const b = box(u); return move(u, -b[0], -b[1]); };
+  const clear = (a: Unit, b: Unit) => a.every((p) => b.every((q) => partsClear(sides(p), sides(q), S.gp)));
+  /** The smallest step along one axis that keeps `b` clear of `a` (the far end is always clear). */
+  const step = (a: Unit, b: Unit, axis: 0 | 1) => {
+    const A = box(a), B = box(b);
+    let lo = 0, hi = A[axis + 2]! - B[axis]! + S.gp;
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2;
+      if (clear(a, move(b, axis ? 0 : mid, axis ? mid : 0))) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  };
+  const units: Unit[] = [];
+  for (const r of rots) {
+    const one = home([{ g, rot: r, x: 0, y: 0 }]);
+    units.push(one);
+    const turned = (r + 180) % 360;
+    if (!rots.includes(turned)) continue;
+    const two = home([{ g, rot: turned, x: 0, y: 0 }]);
+    for (const axis of [0, 1] as const) {
+      const d = step(one, two, axis);
+      units.push(home([...one, ...move(two, axis ? 0 : d, axis ? d : 0)]));
+    }
+  }
+  const uw = S.W - 2 * S.mg, uh = S.H - 2 * S.mg;
+  let best: { sheets: Unit[]; score: number } | null = null;
+  for (const u of units) {
+    const [, , w, h] = box(u);
+    if (w > uw + 0.01 || h > uh + 0.01) continue;
+    const py = step(u, u, 1);
+    let px = step(u, u, 0);
+    // neighbours on the diagonal must be clear too: otherwise the columns go a whole box apart
+    if (!clear(u, move(u, px, py)) || !clear(u, move(u, px, -py))) px = w + S.gp;
+    const rows = Math.floor((uh - h + 0.01) / py) + 1, cols = Math.floor((uw - w + 0.01) / px) + 1;
+    const spots: Item[] = [];
+    for (let c = 0; c < cols; c++) for (let row = 0; row < rows; row++) spots.push(...move(u, S.mg + c * px, S.mg + row * py));
+    const sheets: Unit[] = [];
+    for (let i = 0; i < parts.length; i += spots.length) sheets.push(spots.slice(0, Math.min(spots.length, parts.length - i)));
+    const score = sheets.length * 1e7 + box(sheets[sheets.length - 1]!)[2];
+    if (!best || score < best.score) best = { sheets, score };
+  }
+  return best && best.sheets.map((items) => ({ items, th: 0, material: "", used: Math.ceil((box(items)[2] - S.x0) / S.cell) }));
 }
 
 // ----------------------------------------------------- manual editing (pick up)

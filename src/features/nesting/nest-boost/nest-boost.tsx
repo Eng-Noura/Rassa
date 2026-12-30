@@ -97,7 +97,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const [fFile, setFFile] = React.useState("");
   const [fTh, setFTh] = React.useState("");
   const [fMat, setFMat] = React.useState("");
-  const [fLeft, setFLeft] = React.useState<"" | "left" | "done">("");
+  const [fLeft, setFLeft] = React.useState<"" | "left" | "done" | "seg">("");
   // the auto-save handle, for effects declared before it (filled once it exists, below)
   const autosaveRef = React.useRef<ReturnType<typeof useNestingAutosave> | null>(null);
   const newIdsTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1324,12 +1324,13 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const eTh = thOpts.some((t) => String(t) === fTh) ? fTh : "";
   const eMat = fMat === "__none__" ? (matOpts.includes("") ? fMat : "") : matOpts.includes(fMat) ? fMat : "";
   const counts = partCounts(groups);
+  const needsSplit = (g: (typeof groups)[number]) => !g.seg && fitMap.get(g.id)?.status === "NEEDS_SEGMENTATION";
   const visible = groups.filter(
     (g) =>
       (!eFile || g.name === eFile) &&
       (!eTh || String(g.th) === eTh) &&
       (!eMat || (eMat === "__none__" ? !g.material : g.material === eMat)) &&
-      (!fLeft || (fLeft === "left" ? leftOf(g, placed) > 0 : leftOf(g, placed) <= 0)),
+      (!fLeft || (fLeft === "seg" ? needsSplit(g) : fLeft === "left" ? leftOf(g, placed) > 0 : leftOf(g, placed) <= 0)),
   );
   const filtersOn = !!(eFile || eTh || eMat || fLeft);
   const clearFilters = () => {
@@ -2109,10 +2110,11 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                 </select>
               </Field>
               <Field label="Remaining">
-                <select className={selectCls} value={fLeft} onChange={(e) => setFLeft(e.target.value as "" | "left" | "done")}>
+                <select className={selectCls} value={fLeft} onChange={(e) => setFLeft(e.target.value as "" | "left" | "done" | "seg")}>
                   <option value="">All</option>
                   <option value="left">Has pieces left ({groups.filter((g) => leftOf(g, placed) > 0).length})</option>
                   <option value="done">Fully placed ({groups.filter((g) => leftOf(g, placed) <= 0).length})</option>
+                  <option value="seg">Needs segmentation ({groups.filter(needsSplit).length})</option>
                 </select>
               </Field>
               <Button variant="ghost" size="sm" className="col-span-2 h-9 md:col-span-4 xl:col-span-1" disabled={!filtersOn} onClick={clearFilters}>

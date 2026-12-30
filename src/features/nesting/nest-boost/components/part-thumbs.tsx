@@ -26,7 +26,11 @@ function FlatThumb({ g }: { g: Group }) {
     const k = Math.min(56 / g.w, 36 / g.h);
     c.setTransform(k, 0, 0, -k, 2, 38);
     c.fillStyle = partColor(g);
-    c.fill(path(g, 0, 0, 0), "evenodd");
+    const P = path(g, 0, 0, 0);
+    c.fill(P, "evenodd");
+    c.lineWidth = 1 / k;
+    c.strokeStyle = "rgba(15,23,42,0.65)";
+    c.stroke(P);
   }, [g]);
   return <canvas ref={ref} width={60} height={40} />;
 }

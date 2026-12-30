@@ -491,3 +491,86 @@ export function mirror(s: Sketch, ids: readonly string[], p: Pt, q: Pt): Edit {
     return [2 * (p[0] + ux * t) - x, 2 * (p[1] + uy * t) - y];
   }, true, true);
 }
+
+/** Fence trim: every piece the pointer passes over between `from` and `to` is trimmed, in the order it is crossed. */
+export function fence(s: Sketch, from: Pt, to: Pt): { sketch: Sketch; trimmed: number; dropped: number } {
+  let out = s, trimmed = 0, dropped = 0, done = 0;
+  const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  while (length > TOL && trimmed < 500) {
+    const path: Sketch = { ...out, points: [...out.points, { id: "fence_a", x: from[0], y: from[1] }, { id: "fence_b", x: to[0], y: to[1] }] };
+    const sweep = edgeOf(path, { id: "fence", type: "line", a: "fence_a", b: "fence_b" });
+    let first: { id: string; t: number; p: Pt } | null = null;
+    for (const e of out.entities) {
+      const hit = meet(sweep, edgeOf(out, e));
+      if (hit === "overlap") continue;
+      for (const p of hit) {
+        const t = along(sweep, p);
+        if (t > done + 1e-9 && t <= 1 + 1e-9 && (!first || t < first.t)) first = { id: e.id, t, p };
+      }
+    }
+    if (!first) break;
+    done = first.t;
+    const cut = trim(out, first.id, first.p);
+    if (cut.ok) { out = cut.sketch; trimmed++; dropped += cut.dropped ?? 0; }
+  }
+  return { sketch: out, trimmed, dropped };
+}
+
+/** The point-on rules that new shapes ask for: an end of theirs lying on another line, arc or circle. */
+export function onRules(s: Sketch, entityIds: readonly string[]): SketchConstraint[] {
+  const rules: SketchConstraint[] = [];
+  let out = s;
+  const done = new Set<string>();
+  for (const e of s.entities.filter((x) => entityIds.includes(x.id) && x.type !== "circle")) {
+    for (const p of e.type === "circle" ? [] : [e.a, e.b]) {
+      // only a free end: a joint is already held by the shapes that share it
+      if (p === ORIGIN || done.has(p) || s.entities.filter((x) => pointsOf(x).includes(p)).length > 1) continue;
+      done.add(p);
+      const at = position(s, p);
+      for (const other of s.entities) {
+        if (other.id === e.id) continue;
+        const edge = edgeOf(s, other);
+        const t = along(edge, at);
+        const gap = edge.arc ? Math.abs(Math.hypot(at[0] - edge.arc.c[0], at[1] - edge.arc.c[1]) - edge.arc.r)
+          : Math.hypot(edge.a[0] + t * (edge.b[0] - edge.a[0]) - at[0], edge.a[1] + t * (edge.b[1] - edge.a[1]) - at[1]);
+        if (gap > 1e-6 || t < -1e-9 || t > 1 + 1e-9) continue;
+        const rule: SketchConstraint = { id: newId(out, "k"), type: "pointon", p, on: other.id };
+        out = { ...out, constraints: [...out.constraints, rule] };
+        rules.push(rule);
+        break;
+      }
+    }
+  }
+  return rules;
+}
+
+/** Lengthens the end of a line nearer to the click until it meets the next shape. */
+export function extend(s: Sketch, entityId: string, click: Pt): Edit {
+  const e = s.entities.find((x) => x.id === entityId);
+  if (!e || e.type !== "line") return fail("Extend works on a line: click near the end to lengthen.");
+  const [a, b] = [position(s, e.a), position(s, e.b)];
+  const atA = Math.hypot(click[0] - a[0], click[1] - a[1]) < Math.hypot(click[0] - b[0], click[1] - b[1]);
+  const [end, other] = atA ? [a, b] : [b, a];
+  const length = Math.hypot(end[0] - other[0], end[1] - other[1]);
+  if (length <= TOL) return fail("The line has no length.");
+  const far: Pt = [end[0] + ((end[0] - other[0]) / length) * 1e6, end[1] + ((end[1] - other[1]) / length) * 1e6];
+  const ray: Sketch = { ...s, points: [...s.points, { id: "ray_a", x: end[0], y: end[1] }, { id: "ray_b", x: far[0], y: far[1] }] };
+  const path = edgeOf(ray, { id: "ray", type: "line", a: "ray_a", b: "ray_b" });
+  let best: { p: Pt; d: number } | null = null;
+  for (const target of s.entities) {
+    if (target.id === e.id) continue;
+    const hit = meet(path, edgeOf(s, target));
+    if (hit === "overlap") continue;
+    for (const p of hit) {
+      const d = Math.hypot(p[0] - end[0], p[1] - end[1]);
+      if (d > 1e-6 && (!best || d < best.d)) best = { p, d };
+    }
+  }
+  if (!best) return fail("There is nothing ahead of this end to extend to.");
+  const moved = pointAt(s, best.p);
+  // the line alone moves: what else used the old end keeps it
+  const next = prune({ ...moved.sketch, entities: moved.sketch.entities.map((x) => (x.id === e.id ? { ...e, [atA ? "a" : "b"]: moved.id } : x)) });
+  const dropped = s.constraints.length + s.dimensions.length - next.constraints.length - next.dimensions.length;
+  const rules = onRules(next, [e.id]);
+  return { ok: true, sketch: { ...next, constraints: [...next.constraints, ...rules] }, dropped };
+}

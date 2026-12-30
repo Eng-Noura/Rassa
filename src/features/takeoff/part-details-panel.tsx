@@ -1,4 +1,6 @@
 "use client";
+import { PartShapeLarge } from "./part-shape";
+import { nestKindOf } from "@/features/nesting/part-routing";
 import * as React from "react";
 import { Download, FileCheck2, FileX2, History, Layers, Loader2, Pencil, Sigma, Trash2, TriangleAlert, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -36,6 +38,7 @@ const dash = <span className="text-muted-foreground/50">—</span>;
 
 /** The part drawn to scale from its own numbers (nothing invented): a plate as a rectangle, a bar as a bar. */
 function Sketch({ part }: { part: TakeoffPartRow }) {
+  if (nestKindOf(part.partType, part.geometry) === "2D") return <PartShapeLarge part={part} />;
   const g = (part.geometry ?? {}) as Record<string, unknown>;
   const W = 300;
   const H = 120;

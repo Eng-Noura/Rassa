@@ -16,7 +16,7 @@ export const LINEAR: MenuItem[] = [
 export const SHEET_METAL: (MenuItem & { thumb: Thumb; card: string })[] = [
   { id: "cones", label: "Cones", card: "Cone", thumb: "cone", shapes: ["Cone"] },
   { id: "cylinders", label: "Cylinders", card: "Cylinder", thumb: "cylinder", shapes: ["Cylinder", "Cylinder part"] },
-  { id: "branches", label: "Branches", card: "Branch", thumb: "branch" },
+  { id: "branches", label: "Branches", card: "Branch", thumb: "branch", shapes: ["Branch"] },
   { id: "elbows", label: "Elbows", card: "Elbow", thumb: "elbow", shapes: ["Elbow"] },
   { id: "transitions", label: "Transitions", card: "Transition", thumb: "transition" },
   { id: "bends", label: "Segmented Bends", card: "Segmented Bend", thumb: "bend" },

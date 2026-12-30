@@ -1,7 +1,7 @@
 "use client";
 // The part's picture in the Part List: built the same way 2D Nesting builds its rows, so the two always agree.
 import * as React from "react";
-import { PartThumb } from "@/features/nesting/nest-boost/components/part-thumbs";
+import { PartThumb, StripThumb } from "@/features/nesting/nest-boost/components/part-thumbs";
 import type { Group } from "@/features/nesting/nest-boost/engine";
 import { collectPartListPlates } from "@/features/nesting/nest-boost/part-list-plates";
 import { partRev } from "@/features/nesting/part-rev";
@@ -22,6 +22,25 @@ function shapeOf(part: TakeoffPartRow) {
     cache.set(key, found);
   }
   return found;
+}
+
+/** The same shape as in the table, large. null until it is read, or when the part has none. */
+export function PartShapeLarge({ part }: { part: TakeoffPartRow }) {
+  const [found, setFound] = React.useState<{ key: string; g: Group | null } | null>(null);
+  const key = `${part.id}:${partRev(part)}`;
+  React.useEffect(() => {
+    let live = true;
+    void shapeOf(part).then((g) => { if (live) setFound({ key, g }); });
+    return () => { live = false; };
+  }, [part, key]);
+  const g = found?.key === key ? found.g : null;
+  if (!g) return null;
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <StripThumb g={g} w={280} h={112} />
+      <span className="text-[11px] text-muted-foreground">{Math.round(g.w)} × {Math.round(g.h)} mm</span>
+    </div>
+  );
 }
 
 export function PartShape({ part }: { part: TakeoffPartRow }) {

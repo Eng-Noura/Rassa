@@ -1,7 +1,8 @@
 "use client";
 // The Manual Drawing tab: sketch canvas, drawing tools, constraints and dimensions. All geometry work is in lib/sketch.
+import { copyText, pasteClip, readClip } from "@/lib/sketch/clipboard";
 import * as React from "react";
-import { Check, Copy, FlipHorizontal2, Circle as CircleIcon, Magnet, Maximize, Minus, MousePointer2, Move, Redo2, RotateCw, PencilRuler, Ruler, Scissors, Spline, Square, Trash2, Undo2, Waypoints, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowRightToLine, Check, Copy, FlipHorizontal2, Circle as CircleIcon, Magnet, Maximize, Minus, MousePointer2, Move, Redo2, RotateCw, PencilRuler, Ruler, Scissors, Spline, Square, Trash2, Undo2, Waypoints, X, ZoomIn, ZoomOut } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { loopBBox } from "@/features/nesting/segmentation/geometry";
 import type { Edge, Pt } from "@/features/nesting/segmentation/types";
@@ -10,7 +11,7 @@ import { dragSketch } from "@/lib/sketch/drag";
 import { addDrawnCircle, addDrawnLine, addDrawnRectangle, addDrawnRectangle3, readTyped, type Shape } from "@/lib/sketch/draw";
 import { boxSelect, chainOf, pointsOfAll } from "@/lib/sketch/select";
 import { freeStep, snapAt, type Snap } from "@/lib/sketch/snap";
-import { addArc, addArc3, addCircle3, addConstraint, canConstrain, chamfer, copy, corners3, circumcentre, edgeOf, fillet, mirror, move, position, remove, rotate, setAsOrigin, setConstruction, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
+import { addArc, addArc3, addCircle3, addConstraint, canConstrain, chamfer, copy, corners3, circumcentre, edgeOf, fillet, mirror, move, position, remove, rotate, setAsOrigin, setConstruction, fence, extend, onRules, trim, type ConstraintKind, type Edit } from "@/lib/sketch/edit";
 import { ORIGIN, coincidentRoots, emptySketch, type Sketch, type SketchConstraint, type SketchDimension } from "@/lib/sketch/model";
 import type { Solved } from "@/lib/sketch/solve";
 import { measureText, nextPicks, type Picked } from "@/lib/sketch/measure";
@@ -19,7 +20,7 @@ import { DimensionLayer } from "./dimension-layer";
 import { SketchPanel } from "./sketch-panel";
 import { useSolver } from "./use-solver";
 
-type Tool = "select" | "line" | "polyline" | "rectangle" | "circle" | "arc" | "fillet" | "chamfer" | "trim" | "move" | "copy" | "rotate" | "mirror" | "dimension" | "measure";
+type Tool = "select" | "line" | "polyline" | "rectangle" | "circle" | "arc" | "fillet" | "chamfer" | "trim" | "extend" | "move" | "copy" | "rotate" | "mirror" | "dimension" | "measure";
 
 /** Tools that act on shapes: select them, press Enter, then give the points. */
 const MODIFY: readonly Tool[] = ["move", "copy", "rotate", "mirror"];
@@ -42,7 +43,8 @@ const TOOLS: [Tool, string, React.ReactNode, string][] = [
   ["arc", "Arc", <Spline key="a" className={icon} />, "Center: centre, start, end. 3 points: start, a point on the arc, end."],
   ["fillet", "Fillet", <span key="f" aria-hidden="true" className="text-base leading-none">◜</span>, "Set the radius, then click a corner where two lines meet."],
   ["chamfer", "Chamfer", <span key="h" aria-hidden="true" className="text-base leading-none">◸</span>, "Set the distance, then click a corner where two lines meet."],
-  ["trim", "Trim", <Scissors key="t" className={icon} />, "Click the piece to remove. It is cut back to the nearest crossing."],
+  ["trim", "Trim", <Scissors key="t" className={icon} />, "Click a piece, or hold and drag across the pieces to remove. Each is cut back to the nearest crossing."],
+  ["extend", "Extend", <ArrowRightToLine key="x" className={icon} />, "Click near the end of a line to lengthen it to the next shape. With Trim, Shift-click does the same."],
   ["move", "Move", <Move key="m" className={icon} />, "Select shapes, press Enter, click a base point, then the new place (or type a distance)."],
   ["copy", "Copy", <Copy key="y" className={icon} />, "Select shapes, press Enter, click a base point, then each place for a copy. Right-click to finish."],
   ["rotate", "Rotate", <RotateCw key="o" className={icon} />, "Select shapes, press Enter, click the centre, then turn with the mouse or type the angle."],
@@ -54,7 +56,7 @@ const CONSTRAINTS: [ConstraintKind, string][] = [
   ["horizontal", "Horizontal"], ["vertical", "Vertical"], ["coincident", "Coincident"], ["parallel", "Parallel"], ["perpendicular", "Perpendicular"], ["equal", "Equal"],
   ["tangent", "Tangent"], ["concentric", "Concentric"], ["collinear", "Collinear"], ["midpoint", "Midpoint"], ["pointon", "Point on"], ["symmetric", "Symmetric"], ["fix", "Fix"],
 ];
-const SHORTCUTS: Partial<Record<string, Tool>> = { l: "line", p: "polyline", r: "rectangle", c: "circle", a: "arc", d: "dimension", t: "trim", m: "move", k: "copy", i: "measure" };
+const SHORTCUTS: Partial<Record<string, Tool>> = { l: "line", p: "polyline", r: "rectangle", c: "circle", a: "arc", d: "dimension", t: "trim", e: "extend", m: "move", k: "copy", i: "measure" };
 /** A press that moves less than this (screen px) is a click, not a drag. */
 const SLIP = 4;
 
@@ -112,6 +114,12 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
   const [snapped, setSnapped] = React.useState<Snap | null>(null);
   const cursor = snapped?.at ?? null;
   const [selection, setSelection] = React.useState<string[]>([]);
+  /** a Trim drag in progress: what is left so far, and the path of the pointer */
+  type Sweep = { sketch: Sketch; path: [number, number][]; trimmed: number; dropped: number };
+  const [sweep, setSweep] = React.useState<Sweep | null>(null);
+  const sweeping = React.useRef<Sweep | null>(null);
+  /** where the pointer is on the drawing (mm), for Paste */
+  const pointer = React.useRef<[number, number] | null>(null);
   const [message, setMessage] = React.useState("");
   const [snapGrid, setSnapGrid] = React.useState(false);
   const [drag, setDrag] = React.useState<Drag | null>(null);
@@ -141,7 +149,7 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
   const [picks, setPicks] = React.useState<string[]>([]);
   const [editor, setEditor] = React.useState<{ dimension: SketchDimension; isNew: boolean; text: string } | null>(null);
   // while something is being dragged, everything on screen shows where it would end up
-  const sketch = drag?.preview ?? history.now;
+  const sketch = sweep?.sketch ?? (drag?.preview ?? history.now);
   const solved = React.useMemo(() => (solver ? solveSketch(solver, sketch) : null), [solver, sketch]);
   React.useEffect(() => { onChange?.(sketch, solved); }, [sketch, solved, onChange]);
   const bad = new Set(solved ? [...solved.report.conflicting, ...solved.report.redundant] : []);
@@ -198,10 +206,26 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
     if (!edit.ok) { setMessage(edit.error); return false; }
     const old = new Set(history.now.entities.map((e) => e.id));
     const next = construction && DRAWING.includes(tool) ? setConstruction(edit.sketch, edit.sketch.entities.filter((e) => !old.has(e.id)).map((e) => e.id), true) : edit.sketch;
-    commit(next, edit.dropped ? `${edit.dropped} constraint(s) or dimension(s) no longer fit and were removed.` : "");
+    let tied = next;
+    if (solver && DRAWING.includes(tool)) {
+      for (const rule of onRules(next, next.entities.filter((e) => !old.has(e.id)).map((e) => e.id))) {
+        const trial = { ...tied, constraints: [...tied.constraints, rule] };
+        const report = solveSketch(solver, trial).report;
+        if (report.solved && !report.conflicting.length && !report.redundant.length) tied = trial;
+      }
+    }
+    commit(tied, edit.dropped ? `${edit.dropped} constraint(s) or dimension(s) no longer fit and were removed.` : "");
     return true;
   };
   const undo = () => { reset(); setSelection([]); setHistory((h) => (h.past.length ? { past: h.past.slice(0, -1), now: h.past[h.past.length - 1], future: [h.now, ...h.future] } : h)); };
+  /** Pasted or opened text: our own copy, the RCOPY command, or a DXF. */
+  const insert = (text: string) => {
+    const clip = readClip(text);
+    if (!clip) return setMessage("No drawing to paste. In AutoCAD use RCOPY, or insert a DXF file.");
+    const made = pasteClip(history.now, clip, pointer.current);
+    pick("select");
+    commit(made.sketch, clip.skipped ? `Pasted. ${clip.skipped} item(s) of a kind that is not supported (spline, ellipse, text …) were left out.` : "", made.ids);
+  };
   const redo = () => { reset(); setSelection([]); setHistory((h) => (h.future.length ? { past: [...h.past, h.now], now: h.future[0], future: h.future.slice(1) } : h)); };
   // the check box speaks for the selected shapes, or for what is drawn next when none is selected
   const chosen = sketch.entities.filter((e) => selection.includes(e.id));
@@ -360,6 +384,30 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
     return () => window.removeEventListener("keydown", key);
   });
 
+  React.useEffect(() => {
+    if (!active) return;
+    const typing = (e: Event) => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    const copyOut = (e: ClipboardEvent) => {
+      // text marked on the page is copied as usual
+      const text = typing(e) || window.getSelection()?.toString() ? null : copyText(sketch, selection);
+      if (!text) return;
+      e.clipboardData?.setData("text/plain", text);
+      e.preventDefault();
+      setMessage("Copied. Press Ctrl+V here or in another part's drawing.");
+    };
+    const pasteIn = (e: ClipboardEvent) => {
+      if (typing(e) || !e.clipboardData) return;
+      const file = e.clipboardData.files[0];
+      const text = e.clipboardData.getData("text/plain");
+      e.preventDefault();
+      if (file) void file.text().then(insert);
+      else insert(text);
+    };
+    window.addEventListener("copy", copyOut);
+    window.addEventListener("paste", pasteIn);
+    return () => { window.removeEventListener("copy", copyOut); window.removeEventListener("paste", pasteIn); };
+  });
+
   // ---------------------------------------------------------------- pointer
   const step = 10 ** Math.ceil(Math.log10(12 / view.scale)); // grid spacing in mm, at least 12 px apart
   const reach = 9 / view.scale;
@@ -479,9 +527,19 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
       if (!hit) return setMessage("Click on a corner point.");
       return void apply((tool === "fillet" ? fillet : chamfer)(sketch, hit, Number(radius)));
     }
+    if (tool === "extend" || (tool === "trim" && e.shiftKey)) {
+      const hit = nearEntity(raw);
+      if (hit) apply(extend(sketch, hit, raw));
+      return;
+    }
     if (tool === "trim") {
       const hit = nearEntity(raw);
-      if (hit) apply(trim(sketch, hit, raw));
+      const cut = hit ? trim(sketch, hit, raw) : null;
+      if (cut && !cut.ok) setMessage(cut.error);
+      else setMessage("");
+      sweeping.current = { sketch: cut?.ok ? cut.sketch : history.now, path: [raw], trimmed: cut?.ok ? 1 : 0, dropped: cut?.ok ? cut.dropped ?? 0 : 0 };
+      setSweep(sweeping.current);
+      e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
     const p = snap(raw, e.shiftKey).at;
@@ -524,6 +582,13 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
   };
 
   const moveTo = (e: React.PointerEvent<SVGSVGElement>) => {
+    const s = sweeping.current;
+    if (s) {
+      const to = at(e).world;
+      const cut = fence(s.sketch, s.path[s.path.length - 1]!, to);
+      sweeping.current = { sketch: cut.sketch, path: [...s.path, to], trimmed: s.trimmed + cut.trimmed, dropped: s.dropped + cut.dropped };
+      return setSweep(sweeping.current);
+    }
     if (pan.current) {
       const { x, y, button, moved } = pan.current;
       const dx = e.clientX - x, dy = e.clientY - y;
@@ -548,7 +613,17 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
     setSnapped(hit);
   };
 
+  /** The whole drag is one change, so one Undo brings it all back. */
+  const endSweep = () => {
+    const done = sweeping.current;
+    if (!done) return;
+    sweeping.current = null;
+    setSweep(null);
+    if (done.trimmed) commit(done.sketch, done.dropped ? `${done.dropped} constraint(s) or dimension(s) no longer fit and were removed.` : "");
+  };
+
   const up = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (sweeping.current) return endSweep();
     if (pan.current) {
       const { button, moved } = pan.current;
       pan.current = null;
@@ -713,6 +788,11 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
         <button type="button" className={`${btn} ${snapGrid ? on : ""}`} aria-pressed={snapGrid} onClick={() => setSnapGrid((v) => !v)}><Magnet className={icon} />Grid snap {step} mm</button>
         <button type="button" className={`${btn} ${ortho ? on : ""}`} aria-pressed={ortho} onClick={() => setOrtho((v) => !v)} title="Hold the cursor level or upright (F8, or Shift)">Ortho</button>
         <button type="button" className={btn} disabled={!sketch.entities.length} onClick={() => commit(emptySketch())}>Clear</button>
+        <label className={`${btn} cursor-pointer`} title="Add the shapes of a DXF file (AutoCAD, SolidWorks). Ctrl+C / Ctrl+V copies between parts.">
+          Insert DXF
+          <input type="file" accept=".dxf" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void f.text().then(insert); }} />
+        </label>
+        <a className={btn} href="/cad/rassa-copy.lsp" download title="AutoCAD command: load it with APPLOAD, type RCOPY, then press Ctrl+V here">Copy from AutoCAD</a>
         <label className={`${btn} cursor-pointer`} title="Dashed guide geometry, not part of the outline (X)">
           {/* it gives the focus back so that Enter and the letter keys keep working on the drawing */}
           <input type="checkbox" checked={dashed} onChange={(e) => { e.target.blur(); toggleConstruction(); }} />
@@ -731,7 +811,7 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
       <div ref={box} className={`relative min-h-[22rem] touch-none select-none overflow-hidden rounded-lg border border-[#2f6fd0] bg-[#0b1a33] ${fullScreen ? "h-[calc(100dvh-17rem)]" : "h-[min(54vh,40rem)]"}`}>
         <svg
           width="100%" height="100%" role="application" aria-label="Sketch canvas" className="cursor-crosshair"
-          onPointerDown={down} onPointerMove={moveTo} onPointerUp={up} onPointerCancel={() => { pan.current = null; setDrag(null); }} onPointerLeave={() => setSnapped(null)} onContextMenu={(e) => e.preventDefault()}
+          onPointerDown={down} onPointerMove={(e) => { pointer.current = at(e).world; moveTo(e); }} onPointerUp={up} onPointerCancel={() => { pan.current = null; setDrag(null); endSweep(); }} onPointerLeave={() => { pointer.current = null; setSnapped(null); }} onContextMenu={(e) => e.preventDefault()}
           onDoubleClick={(e) => { const hit = tool === "select" ? nearEntity(at(e).world) : null; if (hit) setSelection(chainOf(sketch, hit)); }}
         >
           <defs>
@@ -761,6 +841,7 @@ export function ManualDrawing({ active, fullScreen, onChange, initial }: { initi
               </g>
             );
           })}
+          {sweep && <polyline points={sweep.path.map((p) => toScreen(p).join(",")).join(" ")} fill="none" stroke="#ef4444" strokeWidth="1.5" strokeDasharray="5 4" pointerEvents="none" />}
           <DimensionLayer sketch={sketch} toScreen={toScreen} selected={selection} bad={bad} onPress={pressDimension} onEdit={(d) => { if (tool === "select") openEditor(d); }} />
           <path d={preview()} fill="none" stroke="#ff9f1c" strokeDasharray="5 4" />
           {moving && moving.ids.map((id) => <path key={id} data-ghost d={pathOf(edgeOf(moving.sketch, moving.sketch.entities.find((e) => e.id === id)!))} fill="none" stroke="#ff9f1c" strokeWidth="2" className="pointer-events-none" />)}

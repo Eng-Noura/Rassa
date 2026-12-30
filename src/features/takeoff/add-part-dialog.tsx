@@ -19,11 +19,17 @@ import { useSteelSections } from "./use-steel-sections";
 import { isRodProfile } from "@/features/nesting/part-routing";
 import { areaPerMeterOf, weightPerMeterOf } from "@/features/nesting/report/profile-weight";
 import { ManualDrawing } from "./manual-drawing/manual-drawing";
+import { sketchProfile } from "@/lib/sketch/profile";
+import { derived } from "@/lib/geometry/exact-geometry";
+import { FLAT_SIZES, PIPES, ROD_SIZES, SQUARE_SIZES, pipeKgPerM } from "./standard-sizes";
 import { AddDrawnPart, type DrawnState } from "./manual-drawing/add-drawn-part";
 import type { Sketch } from "@/lib/sketch/model";
 import { holeFromCutouts, polygonRegion, rectangleRegion, shapeRegion, sketchFromRegion } from "@/lib/sketch/from-shape";
 import type { Solved } from "@/lib/sketch/solve";
 import { ShapeLibrary } from "./shape-library";
+import { MascotNote } from "@/components/ui/mascot";
+import { SizeCards } from "./size-cards";
+import { BranchPanel, emptyBranch, type BranchForm } from "./branch-panel";
 import { developMiter, meanDiameter, miterEdges } from "@/lib/develop/miter";
 import { cleanNestShape, nestShapeFromFormula } from "./nest-shape";
 import { formFromShape } from "./shape-form";
@@ -57,6 +63,7 @@ const ArcIcon = () => <Svg><path d="M2.5 15C6 7 18 7 21.5 15l-4 1.5C15 12 9 12 6
 
 const SHAPE_ICONS: Record<LibraryKey, React.ReactNode> = {
   Elbow: <ElbowIcon />,
+  Branch: <Svg><path d="M2 14h20v7H2zM9 14V3h6v11" /></Svg>,
   Rectangle: <Square />, Triangle: <TriangleIcon />, Trapezoid: <TrapezoidIcon />, Circle: <CircleIcon />,
   Cone: <ConeIcon />, Cylinder: <CylinderIcon />, "Cylinder part": <CylPartIcon />, "Mitred cylinder": <CylPartIcon />, Arc: <ArcIcon />,
 };
@@ -83,6 +90,7 @@ interface F {
   unit: string; unitWeight: string;
 }
 
+const isSquare = (profile: string) => /^(\d+(?:\.\d*)?)x\1$/.test(profile);
 const emptyForm = (itemNo: number, shape: F["shape"] = "Rectangle", kind1d: F["kind1d"] = "HOT_ROLLED"): F => ({
   itemNo: String(itemNo), description: "", material: "", qty: "1", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "", thk: "",
   shape, length: "", width: "", a: "", b: "", angle: "90", d1: "", d2: "", height: "", height2: "", radius: "",
@@ -340,6 +348,11 @@ export function AddPartDialog({
   const [elbowOn, setElbowOn] = React.useState(false);
   const [elbow, setElbow] = React.useState<ElbowForm>(emptyElbow);
   const showElbow = tab === "2D" && elbowOn && !oneD;
+  // the branch makes new plates, so it is not offered while a part is edited
+  const [branchOn, setBranchOn] = React.useState(false);
+  const [branch, setBranch] = React.useState<BranchForm>(emptyBranch);
+  const showBranch = tab === "2D" && branchOn && !oneD && (!editing || !!(editing.geometry as { branch?: unknown }).branch);
+  const savedBranch = (editing?.geometry as { branch?: { form: BranchForm; piece: "branch" | "main" } } | null | undefined)?.branch;
   // the drawing tab stays mounted once opened, so switching tabs keeps the sketch; closing the window drops it
   const [mode, setMode] = React.useState<"size" | "draw">("size");
   const [drawn, setDrawn] = React.useState(false);
@@ -348,7 +361,7 @@ export function AddPartDialog({
   // an edited part: what is stored for it, and the drawing that is open (made again when the sizes change)
   const [stored, setStored] = React.useState<{ id: string; sketch: Sketch | null; dxf: StoredOutline | null } | null>(null);
   const [draft, setDraft] = React.useState<{ key: string; sketch: Sketch; note: string } | null>(null);
-  const canDraw = baseTab === "2D" && (!editing || (editing.partType === "PLATE" && !showElbow && !f.asBar));
+  const canDraw = baseTab === "2D" && (!editing || (editing.partType === "PLATE" && !showElbow && !savedBranch && !f.asBar));
   const drawing = canDraw && mode === "draw";
   const [fullScreen, setFullScreen] = React.useState(false);
   const full = drawing && fullScreen;
@@ -374,10 +387,17 @@ export function AddPartDialog({
     setDraft(null);
     setElbowOn(false);
     setElbow(emptyElbow);
+    setBranchOn(false);
+    setBranch(emptyBranch);
     setOneD(null);
     setTemplateName(null);
     setPast({ list: [], i: -1 });
     const bent = (editing?.geometry as { elbow?: ElbowShape } | null | undefined)?.elbow;
+    if (editing && savedBranch) {
+      setBranch({ ...emptyBranch, ...savedBranch.form, name: editing.description, qty: String(editing.qty), material: editing.material ?? "", branchMaterial: "" });
+      setBranchOn(true);
+      return;
+    }
     if (editing && bent) {
       setElbow({ name: editing.description, od: String(bent.od), thk: str(editing.thicknessMm), radius: String(bent.radius), angle: String(bent.angle), gores: String(bent.gores), qty: String(editing.qty), material: editing.material ?? "", side: editing.side, paintSides: String(editing.paintSides), posNo: editing.posNo ?? "", remark: editing.remark ?? "" });
       setElbowOn(true);
@@ -415,6 +435,32 @@ export function AddPartDialog({
     const rodPaint = rodKg ? areaPerMeterOf("BAR", value) : null;
     const r3 = (x: number) => String(Math.round(x * 1000) / 1000);
     setF((p) => ({ ...p, profile: value, ...(hit ? { kgPerM: String(hit.weightPerMeter), paintPerM: hit.paintAreaPerMeter ? String(hit.paintAreaPerMeter) : p.paintPerM } : rodKg ? { kgPerM: r3(rodKg), paintPerM: rodPaint ? r3(rodPaint) : p.paintPerM } : {}) }));
+  }
+
+  // a round rod is typed by its diameter; its profile name is "Ø20"
+  const isRod = tab === "1D" && f.kind1d === "HOT_ROLLED" && (oneD === "rod" || f.profile.startsWith("Ø"));
+  const diameter = f.profile.replace(/^Ø/, "");
+  function setDiameter(value: string) {
+    const d = value.trim().replace(",", ".");
+    if (Number(d) > 0) setProfile(`Ø${d}`);
+    else setF((p) => ({ ...p, profile: d ? `Ø${d}` : "", kgPerM: "", paintPerM: "" }));
+  }
+
+  // a square bar is typed by its side; its profile name is "20x20"
+  const isSquareForm = tab === "1D" && f.kind1d === "HOT_ROLLED" && (oneD === "bar" || isSquare(f.profile));
+  const side = f.profile.split("x")[0] ?? "";
+  function setSide(value: string) {
+    const d = value.trim().replace(",", ".");
+    if (Number(d) > 0) setProfile(`${d}x${d}`);
+    else setF((p) => ({ ...p, profile: "", kgPerM: "", paintPerM: "" }));
+  }
+  const flatBar = oneD === "flatbar";
+  const stdPipe = PIPES.find((x) => Math.abs(x.od - Number(f.od)) < 0.15); // 323.9 and 323.8 are one size
+  const stdWall = stdPipe?.walls.find((w) => String(w[0]) === f.thk);
+  const putPipe = (od: number, wall: number) => setF((p) => ({ ...p, od: String(od), thk: String(wall) }));
+  function setPipe(dn: string) {
+    const x = PIPES.find((p) => String(p.dn) === dn);
+    if (x) putPipe(x.od, (x.walls.find((w) => w[2] === "STD") ?? x.walls[0])[0]);
   }
 
   const built = build(f, tab);
@@ -510,7 +556,7 @@ export function AddPartDialog({
   }
 
   const remember = (k: LibraryKey) => setRecent((r) => [k, ...r.filter((x) => x !== k)].slice(0, 8));
-  const current: LibraryKey | null = showElbow ? "Elbow" : f.shape === "Custom" ? null : f.shape;
+  const current: LibraryKey | null = showBranch ? "Branch" : showElbow ? "Elbow" : f.shape === "Custom" ? null : f.shape;
 
   // ----- the elbow: several plates, one per segment -----
   const spec = { od: Number(elbow.od), thk: Number(elbow.thk), radius: Number(elbow.radius), angle: Number(elbow.angle), gores: Number(elbow.gores) };
@@ -548,10 +594,15 @@ export function AddPartDialog({
   // a split cone shows one pattern per band instead of the whole flat pattern
   const spec3d = tab === "2D" && !showElbow && f.shape === "Cone" && isSplit(coneSpec(f)) ? coneSpec(f) : null;
   const bands = spec3d ? conePieces(spec3d) : [];
+  // a drawn part shows its drawing, not the box around it, for as long as its sizes are unchanged
+  const profile = editing && stored?.id === editing.id && stored.sketch && outlineKey(f) === outlineKey(fromPart(editing).f) ? sketchProfile(stored.sketch) : null;
+  const drawnShape = profile?.ok ? derived(profile.region) : null;
+  const xy = (p: { x: number; y: number }): [number, number] => [p.x, p.y];
   const patterns: Pattern[] = bands.length
     ? bands.map((b) => ({ name: b.name, note: `${b.name} × ${b.count}${b.name === "B1" && bands.length > 1 ? " (bottom)" : ""}, ${(b.areaMm2 / 1e6).toFixed(3)} m² each`, outer: b.outline, holes: [] }))
     : showElbow
     ? pieces.map((g) => ({ name: g.name, note: `${g.name}, ${g.kind} segment, seam at ${g.seam}`, outer: g.outline, holes: [] }))
+    : drawnShape ? [{ name: "flat", note: `Net flat area ${drawnShape.areaM2.toFixed(3)} m² per piece`, outer: drawnShape.outline.map(xy), holes: drawnShape.holes.map((h) => h.map(xy)) }]
     : geo && !("error" in geo) ? [{ name: "flat", note: `Net flat area ${(geo.area / 1e6).toFixed(3)} m² per piece`, outer: geo.outer, holes: geo.holes }] : [];
   const emptyNote = showElbow ? (elbow.od || elbow.thk || elbow.radius ? elbowError : "Type the sizes to see each segment.")
     : touched ? ("problem" in built ? built.problem : geo && "error" in geo ? geo.error : "") : "Type the sizes to see the flat pattern.";
@@ -562,20 +613,26 @@ export function AddPartDialog({
   if (spec3d && bands.length) ({ faces: mesh, lines: cuts } = cutCone(spec3d.d1 / 2, spec3d.d2 / 2, spec3d.h, spec3d.around, spec3d.along));
 
   function pickShape(k: LibraryKey) {
+    if (k === "Branch" && editing && !savedBranch) { toast.error("Add a branch as a new part."); return; }
     setOneD(null);
     setElbowOn(k === "Elbow");
-    if (k !== "Elbow") { set("shape", k); set("asBar", false); setFormulaOverride(null); setFormulaUnlocked(false); }
+    setBranchOn(k === "Branch");
+    if (k !== "Elbow" && k !== "Branch") { set("shape", k); set("asBar", false); setFormulaOverride(null); setFormulaUnlocked(false); }
   }
   function openOneD(kind: OneD) {
     setOneD(kind);
     setElbowOn(false);
+    setBranchOn(false);
+    // a rod starts clean: a profile picked before must not leave its weight behind
+    if (kind === "rod") setF((p) => (p.profile.startsWith("Ø") ? p : { ...p, profile: "", kgPerM: "", paintPerM: "" }));
+    if (kind === "bar") setF((p) => (isSquare(p.profile) ? p : { ...p, profile: "", kgPerM: "", paintPerM: "" }));
     if (kind === "flatbar") setF((p) => ({ ...p, shape: "Rectangle", asBar: true, hasHole: false }));
     else setF((p) => ({ ...p, asBar: false, kind1d: kind === "pipe" ? "PIPE" : "HOT_ROLLED" }));
   }
   function saveTemplate() {
     const name = templateName?.trim();
     if (!name || !current) return;
-    const values: Record<string, unknown> = current === "Elbow" ? { ...elbow } : { ...f };
+    const values: Record<string, unknown> = current === "Elbow" ? { ...elbow } : current === "Branch" ? { ...branch } : { ...f };
     delete values.itemNo;
     setTemplates((t) => [{ name, shape: current, values }, ...t.filter((x) => x.name !== name)]);
     setTemplateName(null);
@@ -583,6 +640,7 @@ export function AddPartDialog({
   }
   function applyTemplate(t: Stored) {
     pickShape(t.shape);
+    if (t.shape === "Branch") { setBranch({ ...emptyBranch, ...(t.values as Partial<BranchForm>) }); return; }
     if (t.shape === "Elbow") setElbow({ ...emptyElbow, ...(t.values as Partial<ElbowForm>) });
     else setF((p) => ({ ...p, ...(t.values as Partial<F>), shape: t.shape as F["shape"] }));
   }
@@ -691,7 +749,7 @@ export function AddPartDialog({
         )}
         {canDraw && drawn && <div hidden={!drawing}>
           {draft?.note && <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">{draft.note}</p>}
-          <ManualDrawing key={draft?.key} active={drawing} fullScreen={full} onChange={onSketch} initial={draft?.sketch} /><AddDrawnPart key={JSON.stringify([draft?.key, f.description, f.thk, f.qty, f.material])} state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
+          <ManualDrawing key={draft?.key} active={drawing} fullScreen={full} onChange={onSketch} initial={draft?.sketch} /><AddDrawnPart key={JSON.stringify([draft?.key, f.description, f.thk, f.qty, f.material])} state={sketched} drawingId={drawingId} nextItemNo={nextItemNo} lockedQty={!!editing?.groupId} existing={editing ? { id: editing.id, name: f.description, thk: f.thk, qty: f.qty, material: f.material, keep: { itemNo: Number(f.itemNo) || 0, side: f.side, paintSides: f.paintSides === "1" ? 1 : 2, buyWeightKg: editing.buyWeightKg, posNo: f.posNo.trim() || null, remark: f.remark.trim() || null } } : undefined} onAdded={() => { onSaved(); onOpenChange(false); }} /></div>}
         {drawing && (
           <div className="flex justify-end">
             <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -711,7 +769,7 @@ export function AddPartDialog({
           </div>
         )}
 
-        <div className={cn("grid grid-cols-1 gap-4", baseTab === "2D" && !editing && "lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]")}>
+        <div className={cn("grid grid-cols-1 gap-4", baseTab === "2D" && !editing && (showBranch ? "lg:grid-cols-[18rem_minmax(0,1fr)]" : "lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]"))}>
           {baseTab === "2D" && !editing && (
             <div className="flex min-h-0 flex-col gap-3 lg:h-[min(46rem,calc(95vh-11rem))]">
               {canDraw && (
@@ -721,17 +779,53 @@ export function AddPartDialog({
                 </div>
               )}
               <ShapeLibrary
-                selected={oneD ? "" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS}
-                onPick={pickShape} onOpen1d={openOneD}
+                selected={oneD ? "" : showBranch ? "Branch" : showElbow ? "Elbow" : f.shape} icons={SHAPE_ICONS}
+                onPick={pickShape} onOpen1d={openOneD} linear={oneD}
                 sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? openDrawing : undefined}
+                onCategory={editing ? undefined : pickShape}
+                branchCards={
+                  <div className="space-y-2">
+                    <p className="text-sm font-semibold">Branches</p>
+                    {([["T-Branch", "90°, on centre", { angle: "90", offset: "0" }], ["Angled Branch", "Wye, 45°", { angle: "45", offset: "0" }], ["Offset Branch", "Off the main centre", null], ["Y-Branch", "Coming soon", undefined]] as const).map(([title, note, preset]) => {
+                      const off = Number(branch.offset) !== 0;
+                      const on = showBranch && (title === "Offset Branch" ? off : !off && preset?.angle === branch.angle);
+                      return (
+                        <button key={title} type="button" disabled={preset === undefined} aria-pressed={on}
+                          onClick={() => {
+                            pickShape("Branch");
+                            // the offset card starts at the largest whole offset these sizes allow, at most 50 mm
+                            const room = Math.floor((Number(branch.od) - Number(branch.branchOd)) / 2);
+                            setBranch((b) => ({ ...b, ...(preset ?? { offset: String(room > 0 ? Math.min(50, room) : 50) }) }));
+                          }}
+                          className={cn("flex w-full flex-col items-center gap-1 rounded-lg border p-3 text-xs font-medium disabled:opacity-50", on ? "border-primary bg-primary/10 text-primary" : "border-border hover:bg-muted")}>
+                          <Svg><path d={title === "T-Branch" ? "M2 14h20v7H2zM9 14V3h6v11" : title === "Y-Branch" ? "M10 22v-9L3 5l4-3 5 7 5-7 4 3-7 8v9z" : title === "Angled Branch" ? "M2 14h20v7H2zM7 14l8-11 5 3-6 8" : "M2 14h20v7H2zM14 17V3h6v14"} /></Svg>
+                          {title}
+                          <span className="font-normal text-muted-foreground">{note}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                }
+                sizeCards={(kind, query) => (
+                  <SizeCards kind={kind} query={query} od={f.od} wall={f.thk} diameter={diameter} side={side} width={f.width}
+                    onPipe={putPipe} onRod={(d) => setDiameter(String(d))} onSquare={(d) => setSide(String(d))}
+                    onFlat={(w, t) => setF((p) => ({ ...p, width: String(w), thk: String(t) }))} />
+                )}
                 favorites={favorites} recent={recent} templates={templates}
                 onStar={(k) => setFavorites((l) => (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]))}
                 onTemplate={applyTemplate} onRemoveTemplate={(name) => setTemplates((l) => l.filter((t) => t.name !== name))}
               />
             </div>
           )}
-          <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1")}>
+          {showBranch && (
+            <div className="min-w-0 lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1">
+              <BranchPanel form={branch} onChange={setBranch} drawingId={drawingId} nextItemNo={nextItemNo}
+                edit={editing && savedBranch ? { id: editing.id, itemNo: editing.itemNo, piece: savedBranch.piece, side: editing.side, paintSides: editing.paintSides, buyWeightKg: editing.buyWeightKg ?? null } : undefined}
+                onAdded={() => { remember("Branch"); onSaved(); onOpenChange(false); }} />
+            </div>
+          )}
+          <div className={cn("min-w-0 space-y-3", baseTab === "2D" && "lg:h-[min(46rem,calc(95vh-11rem))] lg:overflow-y-auto lg:pr-1", showBranch && "hidden")}>
             {editing && canDraw && (
               <Button type="button" variant="outline" className="w-full" disabled={!drawReady} onClick={openDrawing}>
                 <Pencil className={iconCls} /> Edit in Manual Drawing (fillet, holes, cut-outs)
@@ -776,6 +870,13 @@ export function AddPartDialog({
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Length (mm)"><NumInput autoFocus value={f.length} onChange={(v) => set("length", v)} /></Field>
                 <Field label="Width (mm)"><NumInput value={f.width} onChange={(v) => set("width", v)} /></Field>
+              </div>
+            )}
+            {tab === "2D" && flatBar && (
+              <div className="flex flex-wrap gap-1">
+                {FLAT_SIZES.map(([w, t]) => (
+                  <Button key={`${w}x${t}`} type="button" size="sm" variant={f.width === String(w) && f.thk === String(t) ? "default" : "outline"} onClick={() => setF((p) => ({ ...p, width: String(w), thk: String(t) }))}>{w}×{t}</Button>
+                ))}
               </div>
             )}
             {tab === "2D" && f.shape === "Rectangle" && (
@@ -905,7 +1006,7 @@ export function AddPartDialog({
               </>
             )}
 
-            {tab === "2D" && !noHole && (
+            {tab === "2D" && !noHole && !flatBar && (
               <div className="space-y-2">
                 <label className="flex cursor-pointer items-center gap-2 text-sm">
                   <Checkbox checked={f.hasHole} onCheckedChange={(v) => set("hasHole", v === true)} />
@@ -920,7 +1021,7 @@ export function AddPartDialog({
                 {f.hasHole && <Field label="Hole diameter (mm)"><NumInput value={f.hole} onChange={(v) => set("hole", v)} /></Field>}
               </div>
             )}
-            {tab === "2D" && (
+            {tab === "2D" && !flatBar && (
               <Field label={`Other cut-outs, total area per piece (m²)${f.shape === "Rectangle" || f.shape === "Custom" ? " — a number or a formula, e.g. PI()*0.15^2" : ""} — optional`}>
                 <Input placeholder="Leave blank if there are none" value={f.cutouts} onChange={(e) => set("cutouts", e.target.value)} />
               </Field>
@@ -929,12 +1030,34 @@ export function AddPartDialog({
             {/* ---------------- 1D ---------------- */}
             {tab === "1D" && f.kind1d === "HOT_ROLLED" && (
               <>
+                {isRod ? (
+                  <div className="space-y-2">
+                    <Field label="Diameter Ø (mm)"><NumInput autoFocus value={diameter} onChange={setDiameter} /></Field>
+                    <div className="flex flex-wrap gap-1">
+                      {ROD_SIZES.map((d) => (
+                        <Button key={d} type="button" size="sm" variant={diameter === String(d) ? "default" : "outline"} onClick={() => setDiameter(String(d))}>Ø{d}</Button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Solid round steel (7850 kg/m³): weight and paint area follow from the diameter.</p>
+                  </div>
+                ) : isSquareForm ? (
+                  <div className="space-y-2">
+                    <Field label="Side (mm)"><NumInput autoFocus value={side} onChange={setSide} /></Field>
+                    <div className="flex flex-wrap gap-1">
+                      {SQUARE_SIZES.map((d) => (
+                        <Button key={d} type="button" size="sm" variant={side === String(d) ? "default" : "outline"} onClick={() => setSide(String(d))}>{d}×{d}</Button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Solid square steel (7850 kg/m³): weight and paint area follow from the side.</p>
+                  </div>
+                ) : (
                 <Field label="Profile">
                   <Input value={f.profile} onChange={(e) => setProfile(e.target.value)} placeholder="Pick from the list or type, e.g. IPE 120" list="add-part-section-list" autoComplete="off" autoFocus />
                   <datalist id="add-part-section-list">
                     {sections.library.map((s) => <option key={s.name} value={s.name}>{s.weightPerMeter} kg/m{s.paintAreaPerMeter ? ` · ${s.paintAreaPerMeter} m²/m` : ""}</option>)}
                   </datalist>
                 </Field>
+                )}
                 <div className="grid grid-cols-3 gap-2">
                   <Field label="Length (mm)"><NumInput value={f.hrLength} onChange={(v) => set("hrLength", v)} /></Field>
                   <Field label="Weight (kg/m)"><NumInput value={f.kgPerM} onChange={(v) => set("kgPerM", v)} /></Field>
@@ -954,10 +1077,27 @@ export function AddPartDialog({
               </>
             )}
             {tab === "1D" && f.kind1d === "PIPE" && (
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Standard pipe (ASME B36.10)">
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={stdPipe ? String(stdPipe.dn) : ""} onChange={(e) => setPipe(e.target.value)}>
+                    <option value="">Other size (type it)</option>
+                    {PIPES.map(({ dn, nps, od }) => <option key={dn} value={dn}>DN{dn} — {nps}″ (Ø{od})</option>)}
+                  </select>
+                </Field>
+                <Field label="Wall / schedule">
+                  <select className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={stdWall ? String(stdWall[0]) : ""} disabled={!stdPipe} onChange={(e) => { if (stdPipe && e.target.value) putPipe(stdPipe.od, Number(e.target.value)); }}>
+                    <option value="">Other wall (type it)</option>
+                    {stdPipe?.walls.map(([t, sch, mark]) => <option key={t} value={t}>{[`${t} mm`, sch && `SCH ${sch}`, mark].filter(Boolean).join(", ")}</option>)}
+                  </select>
+                </Field>
+              </div>
+            )}
+            {tab === "1D" && f.kind1d === "PIPE" && (
               <div className="grid grid-cols-3 gap-2">
                 <Field label="Outer Ø (mm)"><NumInput autoFocus value={f.od} onChange={(v) => set("od", v)} /></Field>
                 <Field label="Wall thickness (mm)"><NumInput value={f.thk} onChange={(v) => set("thk", v)} /></Field>
                 <Field label="Length (mm)"><NumInput value={f.pipeLength} onChange={(v) => set("pipeLength", v)} /></Field>
+                {Number(f.od) > Number(f.thk) && Number(f.thk) > 0 && <p className="col-span-3 text-xs text-muted-foreground">{pipeKgPerM(Number(f.od), Number(f.thk)).toFixed(2)} kg/m (carbon steel)</p>}
               </div>
             )}
 
@@ -1045,7 +1185,7 @@ export function AddPartDialog({
           </div>
         </div>
 
-        {touched && "problem" in built && tab !== "2D" && <p className="text-xs text-amber-700 dark:text-amber-300">{built.problem}</p>}
+        {touched && "problem" in built && tab !== "2D" && <MascotNote mood="point">{built.problem}</MascotNote>}
 
         <DialogFooter className="items-center gap-2 border-t border-border pt-3 sm:space-x-0">
           {baseTab === "2D" && !editing && (
@@ -1062,8 +1202,8 @@ export function AddPartDialog({
             </div>
           )}
           <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
-          {!editing && !showElbow && <Button variant="outline" disabled={!ok || busy} onClick={() => void save(true)} title="Add this part and keep the window open for the next one">Add &amp; add another</Button>}
-          {showElbow ? (
+          {!editing && !showElbow && !showBranch && <Button variant="outline" disabled={!ok || busy} onClick={() => void save(true)} title="Add this part and keep the window open for the next one">Add &amp; add another</Button>}
+          {showBranch ? null : showElbow ? (
             <Button disabled={!!elbowError || busy} onClick={() => void saveElbow()}>
               {busy ? <Loader2 className="animate-spin" /> : editing ? null : <Plus />} {editing ? "Save changes" : "Add to Part List"}
             </Button>
