@@ -7,6 +7,11 @@ export const PLACES: Record<string, { path: string; button?: string }> = {
   "2D nesting": { path: "/takeoff/nesting", button: "Optimize nest" },
   "Segmenting": { path: "/takeoff/nesting" },
   "1D nesting": { path: "/takeoff/nesting?view=1d", button: "Optimize cutting" },
+  "1D settings": { path: "/takeoff/nesting?view=1d" },
+  "Part List tools": { path: "/takeoff" },
+  "Pricing": { path: "/takeoff/pricing" },
+  "Sharing projects": { path: "/projects" },
+  "Subscription": { path: "/billing" },
 };
 
 /** Questions that point at another button than their topic does. */

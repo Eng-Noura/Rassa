@@ -52,7 +52,7 @@ describe("migration archive and baseline (no database needed)", () => {
   });
 
   it("prisma/migrations contains the baseline and the migrations after it, none of the old ones", () => {
-    expect(readdirSync(migrations).sort()).toEqual([baselineName, "20261226090000_stage2_segmentation", "20261227090000_subscriptions", "migration_lock.toml"]);
+    expect(readdirSync(migrations).sort()).toEqual([baselineName, "20261226090000_stage2_segmentation", "20261227090000_subscriptions", "20261230090000_project_inbox", "migration_lock.toml"]);
     expect(readFileSync(join(migrations, "migration_lock.toml"), "utf8")).toMatch(/provider\s*=\s*"postgresql"/);
     for (const name of oldMigrations()) expect(existsSync(join(migrations, name)), name).toBe(false);
     expect(oldMigrations().every((n) => n < baselineName)).toBe(true);

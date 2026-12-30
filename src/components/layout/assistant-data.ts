@@ -31,4 +31,27 @@ export const TOPICS: Topic[] = [
   { category: "1D nesting", questions: [
     ["How do I nest bars and pipes?", "1. Add bars, pipes or profiles to the Part List.\n2. Open 1D Nesting.\n3. Set the stock lengths, then press Optimize cutting."],
   ] },
+  { category: "Part List tools", questions: [
+    ["How do I find a part?", "Use the search box (description, material or position number), Filters, or the tabs: Plates, Profiles & Bars, Accessories. Column settings chooses the columns."],
+    ["How do I undo or recover a deleted part?", "Press the undo arrow (Ctrl+Z) or redo (Ctrl+Y). Deleted parts are in Trash. Activity shows who changed what."],
+    ["How do I edit a part?", "Press the pencil on its row, change the values and save. The menu beside it has more actions."],
+    ["How do I export the Part List?", "Press Export above the Part List and choose the format."],
+  ] },
+  { category: "1D settings", questions: [
+    ["What are the 1D cutting settings?", "Stock lengths per profile and material, Gripping, Left trim cut, minimum length difference among parts, minimum length kept as a reusable remnant, and limits on parts or distinct lengths in one layout."],
+    ["How do I add another stock length?", "In 1D Nesting use Add another stock length for this profile + material, then press Optimize cutting again."],
+  ] },
+  { category: "Pricing", questions: [
+    ["How do I price a project?", "1. Open the Pricing tab (shown to roles allowed to see prices).\n2. Check material, manufacturing and project costs.\n3. Set scrap, profit, discount and terms.\n4. Calculate, then Save Draft."],
+    ["How do I make a quotation?", "Approve the pricing sheet, then open Quotation preview. An approved sheet must be reopened before it can change."],
+  ] },
+  { category: "Sharing projects", questions: [
+    ["How do I send a project to a colleague?", "On Projects press Send to user and enter their Rassa email. It goes to their Inbox as it is now. When they accept, it is their own copy."],
+    ["Where is a project someone sent me?", "On Projects open Inbox. Accept or Reject it. Rejected ones stay in the Rejected tab and can still be accepted."],
+    ["How do I export or import a project file?", "Press the download button on the project to get a .rassa file. Import Project reads it in this same Rassa. Estimates and trash are not included."],
+  ] },
+  { category: "Subscription", questions: [
+    ["What happens when my free runs end?", "Optimize stops and a pop-up appears. Subscribe from the Subscription page to continue."],
+    ["How do I use a discount coupon?", "Open Subscription, enter the coupon code and press Apply before you send the payment request."],
+  ] },
 ];

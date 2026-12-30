@@ -4,6 +4,7 @@ import * as React from "react";
 import { X } from "lucide-react";
 import { Mascot } from "@/components/ui/mascot";
 import { TOPICS } from "./assistant-data";
+import { search } from "./assistant-search";
 import { usePathname, useRouter } from "next/navigation";
 import { useActiveProject } from "./active-project";
 import { BUTTONS, PLACES, TOUR, byHref, byText, highlight, topicOfPage } from "./assistant-guide";
@@ -118,6 +119,27 @@ export function AssistantButton() {
     setAnswer({ text, shown: 0 });
     setLast({ question, category: category ?? "", rated: false });
   };
+  const [typed, setTyped] = React.useState("");
+  const submit = () => {
+    const text = typed.trim();
+    if (!text || answer) return;
+    setTyped("");
+    const [best, ...others] = search(text);
+    if (best?.sure) {
+      setCategory(best.category);
+      setMessages((m) => [...m, { from: "me", text }]);
+      setAnswer({ text: best.answer, shown: 0 });
+      setLast({ question: best.question, category: best.category, rated: false });
+      return;
+    }
+    setLast(null);
+    setCategory(best?.category ?? null);
+    const close = [best, ...others].filter(Boolean).slice(0, 3).map((r) => `• ${r.question}`).join("\n");
+    ask(text, close ? `I am not sure. Did you mean one of these? Choose it below.\n${close}` : "I don’t know that one yet. Choose a topic below.");
+    setLast(null);
+    // kept with the thumbs, so the missing answers can be written later
+    void fetch("/api/assistant/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text.slice(0, 200), helpful: false }) }).catch(() => {});
+  };
   const bubble = (m: Message, key: React.Key) => (
     <p key={key} className={m.from === "me" ? "ml-8 self-end rounded-xl bg-primary px-3 py-2 text-primary-foreground" : "mr-8 self-start whitespace-pre-line rounded-xl bg-muted px-3 py-2"}>{m.text}</p>
   );
@@ -164,6 +186,10 @@ export function AssistantButton() {
               </div>
             )}
             <div ref={end} />
+          </div>
+          <div className="flex gap-1 border-t border-border p-2">
+            <input value={typed} dir="auto" maxLength={200} aria-label="Your question" placeholder="Type your question… اكتب سؤالك" onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") submit(); }} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-sm" />
+            <button type="button" className={chip} disabled={!typed.trim() || !!answer} onClick={submit}>Send</button>
           </div>
           <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto border-t border-border p-2">
             {topic ? (
