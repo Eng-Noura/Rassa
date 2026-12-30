@@ -1,39 +1,69 @@
 "use client";
-// The robot in the corner: a list of common questions with written answers. No AI and no network calls.
+// The robot in the corner: a chat where the person picks a category, then a question. No AI and no network calls.
 import * as React from "react";
 import { X } from "lucide-react";
 import { Mascot } from "@/components/ui/mascot";
+import { TOPICS } from "./assistant-data";
 
-const FAQ: [question: string, answer: string][] = [
-  ["أضيف قطعة إزاي؟", "من صفحة Takeoff دوس Add Part، اختار الشكل من Shape Library، اكتب المقاسات، وبعدين Add to Part List."],
-  ["أضيف ماسورة إزاي؟", "في Add Part اختار Pipes، وبعدها المقاس، وبعدها التخانة. اكتب الطول بالمللي وضيف القطعة."],
-  ["أضيف Branch إزاي؟", "اختار Branches، وبعدها T-Branch أو Angled أو Offset. اكتب أقطار وتخانات الماسورة والفرع وطول الفرع."],
-  ["ليه الـ Branch مرفوض؟", "شوف الرسالة اللي جنب الروبوت. غالبًا: الفرع أكبر من الماسورة، أو الـ Offset مخليه خارج جنبها، أو الزاوية بره 15° لـ 90°، أو الفتحة خارجة عن طول الماسورة."],
-  ["طول الفرع بيتقاس منين؟", "أقصر طول ظاهر من السطح الخارجي للماسورة الرئيسية لحد طرف الفرع."],
-  ["أعدّل Branch إزاي؟", "افتح اللوح من الـ Part List. الفرع والرئيسية سطرين منفصلين، فلو المقاسات اتغيرت عدّل الاتنين."],
-  ["أستورد قطع من Excel إزاي؟", "في صفحة Takeoff دوس Import واختار ملف Excel أو CSV."],
-];
+interface Message { from: "bot" | "me"; text: string }
+const HELLO: Message = { from: "bot", text: "Hi! I’m the Rassa assistant. Choose a topic." };
+const chip = "rounded-full border border-border px-3 py-1 text-left text-xs hover:bg-muted disabled:opacity-50";
 
 export function AssistantButton() {
   const [open, setOpen] = React.useState(false);
+  const [messages, setMessages] = React.useState<Message[]>([HELLO]);
+  const [category, setCategory] = React.useState<string | null>(null);
+  /** the answer being written, and how much of it is on screen */
+  const [answer, setAnswer] = React.useState<{ text: string; shown: number } | null>(null);
+  const end = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!answer) return;
+    // a short pause on the dots first, then the text runs out
+    const t = setTimeout(() => {
+      if (answer.shown < answer.text.length) { setAnswer({ ...answer, shown: answer.shown + 3 }); return; }
+      setMessages((m) => [...m, { from: "bot", text: answer.text }]);
+      setAnswer(null);
+    }, answer.shown ? 25 : 600);
+    return () => clearTimeout(t);
+  }, [answer]);
+
+  React.useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [messages, answer, category, open]);
+
+  const ask = (question: string, text: string) => {
+    setMessages((m) => [...m, { from: "me", text: question }]);
+    setAnswer({ text, shown: 0 });
+  };
+  const bubble = (m: Message, key: React.Key) => (
+    <p key={key} className={m.from === "me" ? "ml-8 self-end rounded-xl bg-primary px-3 py-2 text-primary-foreground" : "mr-8 self-start whitespace-pre-line rounded-xl bg-muted px-3 py-2"}>{m.text}</p>
+  );
+  const topic = TOPICS.find((t) => t.category === category);
+
   return (
     <div className="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-2 print:hidden" onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}>
       {open && (
-        <section dir="rtl" lang="ar" aria-label="المساعد" className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-xl">
-          <div className="mb-2 flex items-center gap-2">
-            <Mascot mood="wave" />
-            <p className="flex-1 font-semibold">أهلًا، تحب تسأل عن إيه؟</p>
-            <button type="button" aria-label="إغلاق" onClick={() => setOpen(false)}><X className="h-4 w-4" /></button>
+        <section aria-label="Assistant" className="flex h-[70vh] max-h-[32rem] w-96 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card text-sm text-foreground shadow-xl">
+          <div className="flex items-center gap-2 border-b border-border p-2">
+            <Mascot mood={answer ? "laptop" : "wave"} />
+            <p className="flex-1 font-semibold">Rassa assistant</p>
+            <button type="button" aria-label="Close" onClick={() => setOpen(false)}><X className="h-4 w-4" /></button>
           </div>
-          {FAQ.map(([q, a]) => (
-            <details key={q} name="faq" className="border-t border-border py-2">
-              <summary className="cursor-pointer font-medium">{q}</summary>
-              <p className="mt-1 text-muted-foreground">{a}</p>
-            </details>
-          ))}
+          <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-3" aria-live="polite">
+            {messages.map(bubble)}
+            {answer && bubble({ from: "bot", text: answer.shown ? answer.text.slice(0, answer.shown) : "Typing…" }, "typing")}
+            <div ref={end} />
+          </div>
+          <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto border-t border-border p-2">
+            {topic ? (
+              <>
+                <button type="button" className={`${chip} font-semibold text-primary`} onClick={() => setCategory(null)}>← Topics</button>
+                {topic.questions.map(([q, a]) => <button key={q} type="button" disabled={!!answer} className={chip} onClick={() => ask(q, a)}>{q}</button>)}
+              </>
+            ) : TOPICS.map((t) => <button key={t.category} type="button" className={chip} onClick={() => setCategory(t.category)}>{t.category}</button>)}
+          </div>
         </section>
       )}
-      <button type="button" aria-label="المساعد" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="rounded-full border border-border bg-card p-1 shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <button type="button" aria-label="Assistant" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="rounded-full border border-border bg-card p-1 shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <Mascot mood="support" className="h-14 w-14" />
       </button>
     </div>

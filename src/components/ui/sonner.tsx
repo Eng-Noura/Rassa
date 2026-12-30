@@ -20,10 +20,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
       toastOptions={{
         classNames: {
           toast:
-            "group toast group-[.toaster]:bg-card group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg group-[.toaster]:rounded-lg",
+            "group toast group-[.toaster]:!bg-sidebar group-[.toaster]:!text-sidebar-active-foreground group-[.toaster]:!border-sidebar-border group-[.toaster]:shadow-lg group-[.toaster]:rounded-lg",
           icon: "!h-12 !w-12 !shrink-0",
           loader: "!static !transform-none",
-          description: "group-[.toast]:text-muted-foreground",
+          description: "group-[.toast]:!text-sidebar-foreground",
           actionButton: "group-[.toast]:bg-primary group-[.toast]:text-primary-foreground",
           cancelButton: "group-[.toast]:bg-muted group-[.toast]:text-muted-foreground",
         },
