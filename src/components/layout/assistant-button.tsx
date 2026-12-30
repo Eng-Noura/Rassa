@@ -10,7 +10,7 @@ import { useActiveProject } from "./active-project";
 import { BUTTONS, PLACES, TOUR, byHref, byText, highlight, topicOfPage } from "./assistant-guide";
 
 interface Message { from: "bot" | "me"; text: string }
-const HELLO: Message = { from: "bot", text: "Hi! I’m ARasso, your Rassa assistant. Choose a topic." };
+const HELLO: Message = { from: "bot", text: "Hi! I’m Arasso, your Rassa assistant. Choose a topic." };
 const chip = "rounded-full border border-border px-3 py-1 text-left text-xs hover:bg-muted disabled:opacity-50";
 
 export function AssistantButton() {
@@ -175,7 +175,7 @@ export function AssistantButton() {
         <section aria-label="Assistant" style={{ height, ...(below ? { top: SIZE } : { bottom: SIZE }), ...(toRight ? { left: 0 } : { right: 0 }) }} className="absolute flex w-96 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card text-sm text-foreground shadow-xl">
           <div className="flex items-center gap-2 border-b border-border p-2">
             <Mascot mood={answer ? "laptop" : "wave"} />
-            <p className="flex-1 font-semibold">ARasso</p>
+            <p className="flex-1 font-semibold">Arasso</p>
             <button type="button" aria-label="Close" onClick={() => setOpen(false)}><X className="h-4 w-4" /></button>
           </div>
           <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-3" aria-live="polite">
