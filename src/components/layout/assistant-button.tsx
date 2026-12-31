@@ -4,17 +4,27 @@ import * as React from "react";
 import { X } from "lucide-react";
 import { Mascot } from "@/components/ui/mascot";
 import { TOPICS } from "./assistant-data";
+import { AR } from "./assistant-data-ar";
+import { TEXT, type Lang } from "./assistant-text";
 import { search } from "./assistant-search";
 import { usePathname, useRouter } from "next/navigation";
 import { useActiveProject } from "./active-project";
-import { BUTTONS, PLACES, TOUR, byHref, byText, highlight, topicOfPage } from "./assistant-guide";
+import { BUTTONS, PLACES, TOUR, TOUR_AR, byHref, byText, highlight, topicOfPage } from "./assistant-guide";
 
 interface Message { from: "bot" | "me"; text: string }
-const HELLO: Message = { from: "bot", text: "Hi! I’m Arasso, your Rassa assistant. Choose a topic." };
-const chip = "rounded-full border border-border px-3 py-1 text-left text-xs hover:bg-muted disabled:opacity-50";
+/** its text follows the chosen language */
+const HELLO: Message = { from: "bot", text: "" };
+const chip = "rounded-full border border-border px-3 py-1 text-start text-xs hover:bg-muted disabled:opacity-50";
 
 export function AssistantButton() {
   const [open, setOpen] = React.useState(false);
+  const [lang, setLang] = React.useState<Lang>("en");
+  const t = TEXT[lang];
+  const switchLang = () => {
+    const next = lang === "en" ? "ar" : "en";
+    setLang(next);
+    try { localStorage.setItem("rassa-assistant-lang", next); } catch { /* storage off */ }
+  };
   const [messages, setMessages] = React.useState<Message[]>([HELLO]);
   const [category, setCategory] = React.useState<string | null>(null);
   /** the answer being written, and how much of it is on screen */
@@ -33,6 +43,7 @@ export function AssistantButton() {
     // read after the first paint: the server does not know the window or the saved place
     const frame = requestAnimationFrame(() => {
       fit();
+      try { if (localStorage.getItem("rassa-assistant-lang") === "ar") setLang("ar"); } catch { /* storage off */ }
       try {
         const saved = JSON.parse(localStorage.getItem("rassa-assistant-pos") ?? "");
         if (Number.isFinite(saved.right) && Number.isFinite(saved.bottom)) setPos(saved);
@@ -112,10 +123,11 @@ export function AssistantButton() {
   // the topic of the page the person is on comes first
   const here = open ? topicOfPage(pathname, window.location.search) : undefined;
   const topics = [...TOPICS].sort((a, b) => Number(b.category === here) - Number(a.category === here));
-  const warnings = [missing.material && `${missing.material} without a material`, missing.thickness && `${missing.thickness} without a thickness`].filter(Boolean).join(", ");
+  const warnings = [missing.material && `${missing.material} ${t.noMaterial}`, missing.thickness && `${missing.thickness} ${t.noThickness}`].filter(Boolean).join(lang === "ar" ? "، " : ", ");
 
-  const ask = (question: string, text: string) => {
-    setMessages((m) => [...m, { from: "me", text: question }]);
+  /** `question` is the English one: it is what "Show me" and the thumbs go by */
+  const ask = (question: string, text: string, shown = question) => {
+    setMessages((m) => [...m, { from: "me", text: shown }]);
     setAnswer({ text, shown: 0 });
     setLast({ question, category: category ?? "", rated: false });
   };
@@ -127,34 +139,41 @@ export function AssistantButton() {
     if (!text || answer || asking) return;
     setTyped("");
     setLast(null);
-    const history = messages.slice(1).slice(-6).map((m) => ({ from: m.from, text: m.text.slice(0, 2000) }));
+    const history = messages.slice(1).filter((m) => m.text).slice(-6).map((m) => ({ from: m.from, text: m.text.slice(0, 2000) }));
     setMessages((m) => [...m, { from: "me", text }]);
     setAsking(true);
     const res = await fetch("/api/assistant/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text, history }) }).catch(() => null);
-    const ai: string | undefined = res?.ok ? (await res.json().catch(() => null))?.answer : undefined;
+    const data: { answer?: string; category?: string } | null = res?.ok ? await res.json().catch(() => null) : null;
+    const ai = data?.answer;
     setAsking(false);
     if (ai) {
       setAnswer({ text: ai, shown: 0 });
-      setLast({ question: text, category: "", rated: false });
+      setLast({ question: text, category: data.category ?? "", rated: false });
       return;
     }
-    // no AI: the written answers
+    // no AI: the written answers, in the language typed
+    const arabic = /\p{Script=Arabic}/u.test(text);
+    const reply = TEXT[arabic ? "ar" : "en"];
+    const written = (category: string, question: string) => {
+      const i = TOPICS.find((x) => x.category === category)?.questions.findIndex(([q]) => q === question) ?? -1;
+      return (arabic ? AR[category]?.questions[i] : TOPICS.find((x) => x.category === category)?.questions[i]) ?? [question, ""];
+    };
     const [best, ...others] = search(text);
     if (best?.sure) {
       setCategory(best.category);
-      setAnswer({ text: best.answer, shown: 0 });
+      setAnswer({ text: written(best.category, best.question)[1], shown: 0 });
       setLast({ question: best.question, category: best.category, rated: false });
       return;
     }
     setLast(null);
     setCategory(best?.category ?? null);
-    const close = [best, ...others].filter(Boolean).slice(0, 3).map((r) => `• ${r.question}`).join("\n");
-    setAnswer({ text: close ? `I am not sure. Did you mean one of these? Choose it below.\n${close}` : "I don’t know that one yet. Choose a topic below.", shown: 0 });
+    const close = [best, ...others].filter(Boolean).slice(0, 3).map((r) => `• ${written(r.category, r.question)[0]}`).join("\n");
+    setAnswer({ text: close ? `${reply.unsure}\n${close}` : reply.unknown, shown: 0 });
     // kept with the thumbs, so the missing answers can be written later
     void fetch("/api/assistant/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text.slice(0, 200), helpful: false }) }).catch(() => {});
   };
   const bubble = (m: Message, key: React.Key) => (
-    <p key={key} dir="auto" className={m.from === "me" ? "ml-8 self-end rounded-xl bg-primary px-3 py-2 text-primary-foreground" : "mr-8 self-start whitespace-pre-line rounded-xl bg-muted px-3 py-2"}>{m.text}</p>
+    <p key={key} dir="auto" className={m.from === "me" ? "ms-8 self-end rounded-xl bg-primary px-3 py-2 text-primary-foreground" : "me-8 self-start whitespace-pre-line rounded-xl bg-muted px-3 py-2"}>{m.text || t.hello}</p>
   );
   const topic = TOPICS.find((t) => t.category === category);
 
@@ -162,30 +181,31 @@ export function AssistantButton() {
     <div style={at} className="fixed z-40 h-[72px] w-[72px] print:hidden" onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}>
       {tour !== null && !open && (
         <div role="dialog" aria-label="Tour" style={{ ...(below ? { top: SIZE } : { bottom: SIZE }), ...(toRight ? { left: 0 } : { right: 0 }) }} className="absolute w-64 rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-xl">
-          <p>{TOUR[tour].text}</p>
+          <p dir="auto">{lang === "ar" ? TOUR_AR[tour] : TOUR[tour].text}</p>
           <div className="mt-2 flex items-center justify-between text-xs">
-            <button type="button" className="text-muted-foreground" onClick={() => step(null)}>Skip</button>
+            <button type="button" className="text-muted-foreground" onClick={() => step(null)}>{t.skip}</button>
             <span className="text-muted-foreground">{tour + 1} / {TOUR.length}</span>
-            <button type="button" className="font-semibold text-primary" onClick={() => step(tour + 1 < TOUR.length ? tour + 1 : null)}>{tour + 1 < TOUR.length ? "Next" : "Done"}</button>
+            <button type="button" className="font-semibold text-primary" onClick={() => step(tour + 1 < TOUR.length ? tour + 1 : null)}>{tour + 1 < TOUR.length ? t.next : t.done}</button>
           </div>
         </div>
       )}
       {!!warnings && !open && <span aria-label="Parts need checking" className="pointer-events-none absolute right-0 top-0 rounded-full bg-amber-500 px-1.5 text-xs font-bold text-white">!</span>}
       {open && (
-        <section aria-label="Assistant" style={{ height, ...(below ? { top: SIZE } : { bottom: SIZE }), ...(toRight ? { left: 0 } : { right: 0 }) }} className="absolute flex w-96 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card text-sm text-foreground shadow-xl">
+        <section aria-label="Assistant" dir={lang === "ar" ? "rtl" : "ltr"} style={{ height, ...(below ? { top: SIZE } : { bottom: SIZE }), ...(toRight ? { left: 0 } : { right: 0 }) }} className="absolute flex w-96 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card text-sm text-foreground shadow-xl">
           <div className="flex items-center gap-2 border-b border-border p-2">
             <Mascot mood={answer ? "laptop" : "wave"} />
-            <p className="flex-1 font-semibold">Arasso</p>
+            <p className="flex-1 font-semibold">{lang === "ar" ? "أرصّو" : "Arasso"}</p>
+            <button type="button" className={chip} onClick={switchLang}>{lang === "en" ? "عربي" : "English"}</button>
             <button type="button" aria-label="Close" onClick={() => setOpen(false)}><X className="h-4 w-4" /></button>
           </div>
           <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-3" aria-live="polite">
             {messages.map(bubble)}
-            {answer && bubble({ from: "bot", text: answer.shown ? answer.text.slice(0, answer.shown) : "Typing…" }, "typing")}
-            {asking && bubble({ from: "bot", text: "Typing…" }, "asking")}
+            {answer && bubble({ from: "bot", text: answer.shown ? answer.text.slice(0, answer.shown) : t.typing }, "typing")}
+            {asking && bubble({ from: "bot", text: t.typing }, "asking")}
             {last && !answer && messages.length > 1 && (
               <div className="flex flex-wrap items-center gap-1">
-                {PLACES[last.category] && <button type="button" className={`${chip} text-primary`} onClick={() => show(PLACES[last.category].path, BUTTONS[last.question] ?? PLACES[last.category].button)}>Show me</button>}
-                {last.rated ? <span className="text-xs text-muted-foreground">Thanks!</span> : (
+                {PLACES[last.category] && <button type="button" className={`${chip} text-primary`} onClick={() => show(PLACES[last.category].path, BUTTONS[search(last.question).find((r) => r.sure && r.category === last.category)?.question ?? last.question] ?? PLACES[last.category].button)}>{t.showMe}</button>}
+                {last.rated ? <span className="text-xs text-muted-foreground">{t.thanks}</span> : (
                   <>
                     <button type="button" aria-label="Helpful" className={chip} onClick={() => rate(true)}>👍</button>
                     <button type="button" aria-label="Not helpful" className={chip} onClick={() => rate(false)}>👎</button>
@@ -194,28 +214,31 @@ export function AssistantButton() {
               </div>
             )}
             {warnings && (
-              <div className="mr-8 self-start rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2">
-                <p>Before nesting, check your plates: {warnings}.</p>
-                <button type="button" className="text-xs font-semibold text-primary underline" onClick={() => show("/takeoff")}>Open the Part List</button>
+              <div className="me-8 self-start rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2">
+                <p>{t.check} {warnings}.</p>
+                <button type="button" className="text-xs font-semibold text-primary underline" onClick={() => show("/takeoff")}>{t.openList}</button>
               </div>
             )}
             <div ref={end} />
           </div>
           <div className="flex gap-1 border-t border-border p-2">
-            <input value={typed} dir="auto" maxLength={200} aria-label="Your question" placeholder="Type your question… اكتب سؤالك" onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void submit(); }} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-sm" />
-            <button type="button" className={chip} disabled={!typed.trim() || !!answer || asking} onClick={submit}>Send</button>
+            <input value={typed} dir="auto" maxLength={200} aria-label="Your question" placeholder={t.placeholder} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void submit(); }} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-sm" />
+            <button type="button" className={chip} disabled={!typed.trim() || !!answer || asking} onClick={submit}>{t.send}</button>
           </div>
-          <p className="px-2 pb-1 text-[10px] text-muted-foreground">Typed questions may be sent to Google’s AI. Don’t enter confidential details.</p>
+          <p className="px-2 pb-1 text-[10px] text-muted-foreground">{t.note}</p>
           <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto border-t border-border p-2">
             {topic ? (
               <>
-                <button type="button" className={`${chip} font-semibold text-primary`} onClick={() => setCategory(null)}>← Topics</button>
-                {topic.questions.map(([q, a]) => <button key={q} type="button" disabled={!!answer} className={chip} onClick={() => ask(q, a)}>{q}</button>)}
+                <button type="button" className={`${chip} font-semibold text-primary`} onClick={() => setCategory(null)}>{t.topics}</button>
+                {topic.questions.map(([q, a], i) => {
+                  const [shown, text] = lang === "ar" ? AR[topic.category].questions[i] : [q, a];
+                  return <button key={q} type="button" disabled={!!answer} className={chip} onClick={() => ask(q, text, shown)}>{shown}</button>;
+                })}
               </>
             ) : (
               <>
-                {topics.map((t) => <button key={t.category} type="button" className={t.category === here ? `${chip} border-primary font-semibold text-primary` : chip} onClick={() => setCategory(t.category)}>{t.category}</button>)}
-                <button type="button" className={chip} onClick={() => { setOpen(false); step(0); }}>Take the tour</button>
+                {topics.map((x) => <button key={x.category} type="button" className={x.category === here ? `${chip} border-primary font-semibold text-primary` : chip} onClick={() => setCategory(x.category)}>{lang === "ar" ? AR[x.category].label : x.category}</button>)}
+                <button type="button" className={chip} onClick={() => { setOpen(false); step(0); }}>{t.tour}</button>
               </>
             )}
           </div>

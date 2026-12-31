@@ -40,6 +40,7 @@ export function BillingView() {
             {s.admin ? "Billing manager: full access, no charge." : s.subscribed ? `Subscribed until ${new Date(s.paidUntil!).toLocaleDateString("en-GB")}.` : `Free runs left: ${s.freeLeft}. After that: ${s.price} EGP per month.`}
           </p>
           {s.admin && <Button asChild><Link href="/billing/admin">Manage coupons and payments</Link></Button>}
+          {s.admin && <Button asChild variant="outline"><Link href="/billing/admin/assistant">Assistant questions</Link></Button>}
         </CardContent>
       </Card>
 

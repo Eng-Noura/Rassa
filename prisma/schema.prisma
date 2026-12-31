@@ -974,6 +974,17 @@ model ScopeItem {
 
 // Meeting minutes — each entry is a meeting date + its status (not a file).
 
+// Answers the app owner wrote for questions the assistant could not answer.
+model AssistantAnswer {
+  id        String   @id @default(cuid())
+  key       String   @unique // the question, spelling evened out
+  question  String
+  answer    String
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("assistant_answers")
+}
+
 model ActivityLog {
   id        String   @id @default(cuid())
   action    String // e.g. "CREATE", "UPDATE", "DELETE", "LOGIN"

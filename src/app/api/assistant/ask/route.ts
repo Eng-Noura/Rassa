@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { auth } from "@/server/auth/config";
 import { TOPICS } from "@/components/layout/assistant-data";
+import { questionKey } from "@/components/layout/assistant-key";
+import { prisma } from "@/server/db/client";
 
 // The robot's AI answer (Google Gemini). Only the typed question, the last few chat lines and the written help are sent:
 // never project data. Without GEMINI_API_KEY, or on any failure, the chat falls back to its own search.
@@ -15,6 +17,8 @@ const HELP = TOPICS.map((t) => `## ${t.category}\n${t.questions.map(([q, a]) => 
 const RULES = `You are Arasso (أرصّو in Arabic), the assistant inside Rassa, a steel take-off and nesting app.
 Answer only from the help text below, briefly, with numbered steps when useful.
 Keep button and screen names in English exactly as written. If the help text does not cover it, say you don't know; never invent buttons, numbers or features.
+The chat shows a "Show me" button under your reply that opens the page, so if asked to show or open a page, answer with the steps and never say you cannot show pages.
+End every reply with one more line, "TOPIC: " followed by the exact name of the help topic below (the text after ##) that the question is about, or "none" for greetings and small talk, or "unknown" if the help text does not answer the question.
 
 ${HELP}`;
 
@@ -24,8 +28,6 @@ const recent = new Map<string, number[]>();
 export async function POST(req: NextRequest) {
   const user = (await auth())?.user;
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) return NextResponse.json({ error: "AI is not set up" }, { status: 503 });
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Invalid" }, { status: 400 });
 
@@ -34,10 +36,17 @@ export async function POST(req: NextRequest) {
   recent.set(user.id, [...times, Date.now()]);
 
   const { question, history } = parsed.data;
+  // answers written on the admin page: the same question gets it as it is, with or without the AI
+  const saved = await prisma.assistantAnswer.findMany({ orderBy: { updatedAt: "desc" }, take: 100 }).catch(() => []);
+  const same = saved.find((s) => s.key === questionKey(question));
+  if (same) return NextResponse.json({ answer: same.answer, category: "" });
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return NextResponse.json({ error: "AI is not set up" }, { status: 503 });
+  const extra = saved.length ? `\n\n## More answers\n${saved.map((s) => `Q: ${s.question}\nA: ${s.answer}`).join("\n")}` : "";
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   // decided here from the letters typed, so earlier chat lines cannot change the reply's language
   const language = /\p{Script=Arabic}/u.test(question) ? "Egyptian Arabic" : "English";
-  const rules = `${RULES}\n\nReply to the latest message in ${language} only, even if earlier messages use another language.`;
+  const rules = `${RULES}${extra}\n\nReply to the latest message in ${language} only, even if earlier messages use another language.`;
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
@@ -54,7 +63,14 @@ export async function POST(req: NextRequest) {
     }
     const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
     const answer = data.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("").replace(/\*\*/g, "").trim();
-    return answer ? NextResponse.json({ answer }) : NextResponse.json({ error: "Empty answer" }, { status: 503 });
+    // the last line names the topic, for "Show me"; it is not part of the reply
+    const tag = /\n?\s*TOPIC:\s*(.*)\s*$/i.exec(answer ?? "");
+    const text = tag ? answer!.slice(0, tag.index).trim() : answer;
+    const category = TOPICS.find((t) => t.category.toLowerCase() === tag?.[1].trim().toLowerCase())?.category ?? "";
+    if (text && tag?.[1].trim().toLowerCase() === "unknown") {
+      await prisma.activityLog.create({ data: { userId: user.id, action: "NOT_HELPFUL", entity: "ASSISTANT", detail: question } }).catch(() => {});
+    }
+    return text ? NextResponse.json({ answer: text, category }) : NextResponse.json({ error: "Empty answer" }, { status: 503 });
   } catch (e) {
     console.error("assistant AI failed", e);
     return NextResponse.json({ error: "AI unavailable" }, { status: 503 });

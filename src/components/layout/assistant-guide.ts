@@ -28,6 +28,15 @@ export function topicOfPage(path: string, search: string): string | undefined {
   if (path.startsWith("/projects")) return "Getting started";
 }
 
+export const TOUR_AR = [
+  "أهلاً بيك في Rassa! دي جولة سريعة.",
+  "ابدأ من Projects: اعمل مشروع أو اختار واحد.",
+  "ابني الـ Part List هنا: Add Part أو Import.",
+  "رص الألواح على الشيتات في 2D Nesting.",
+  "قص القضبان والمواسير في 1D Nesting.",
+  "اسألني في أي وقت. وتقدر تسحبني للمكان اللي يريحك.",
+];
+
 export const TOUR: { text: string; href?: string }[] = [
   { text: "Welcome to Rassa! Here is a quick look around." },
   { text: "Start in Projects: create a project or choose one.", href: "/projects" },
