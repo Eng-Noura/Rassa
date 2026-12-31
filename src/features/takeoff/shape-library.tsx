@@ -5,7 +5,7 @@ import { ChevronRight, Clock, Hexagon, Pencil, Search, Shapes, Star } from "luci
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { LIBRARY, libraryShapes, type LibraryKey } from "./shape-catalog";
-import { BASIC, LINEAR, SHEET_METAL, type MenuItem, type OneD } from "./shape-menu";
+import { BASIC, LINEAR, SHEET_METAL, SOON_SHAPES, type MenuItem, type OneD } from "./shape-menu";
 import { thumbMesh, type Thumb } from "./shape-3d";
 import { ShapeView3D } from "./shape-view-3d";
 import { PROFILE_FAMILIES, sectionMesh } from "./section-mesh";
@@ -58,7 +58,7 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   ).slice(0, 200);
 
   const shapeCard = (key: LibraryKey) => {
-    if (key === hide) return null;
+    if (key === hide || SOON_SHAPES.includes(key)) return null;
     const label = LIBRARY.find((s) => s.shape === key)?.label ?? key;
     const starred = favorites.includes(key);
     return (
@@ -74,7 +74,7 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
     );
   };
   const metalCard = (i: MenuItem & { thumb: Thumb; card: string }) => {
-    const ready = !!i.shapes?.some((s) => s !== hide);
+    const ready = !i.soon && !!i.shapes?.some((s) => s !== hide);
     return (
       <button key={i.id} type="button" disabled={!ready} title={ready ? undefined : "Coming soon"} onClick={() => (i.shapes!.length > 1 && i.id !== "cylinders" ? setCategory(i.id) : onPick(i.shapes![0]))} className={cn(card, "h-24", off)}>
         <ShapeView3D faces={thumbMesh(i.thumb)} label="" className={cn("h-14 w-full", !ready && "opacity-45")} />
@@ -96,7 +96,7 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   const grid = "grid grid-cols-3 gap-2 xl:grid-cols-4";
 
   return (
-    <aside className={cn("grid min-h-0 gap-3", category === "branches" && !searching ? "grid-cols-[9.5rem_minmax(0,1fr)]" : "grid-cols-[11rem_minmax(0,1fr)]")} aria-label="Shape library">
+    <aside className={cn("grid min-h-0 gap-3", category === "branches" && !picked?.soon && !searching ? "grid-cols-[9.5rem_minmax(0,1fr)]" : "grid-cols-[11rem_minmax(0,1fr)]")} aria-label="Shape library">
       <nav className="min-h-0 overflow-y-auto rounded-lg border border-border p-1.5" aria-label="Categories">
         <p className={heading}>Categories</p>
         {nav("basic", "Basic Shapes", <Shapes className="h-4 w-4" />)}
@@ -106,16 +106,20 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
           </button>
         ))}
         <p className="mt-1 border-t border-border px-2 pt-2 text-xs font-semibold">Sheet Metal Development</p>
-        {SHEET_METAL.map((i) => (
-          <button key={i.id} type="button" disabled={!i.shapes?.some((s) => s !== hide)} title={i.shapes ? undefined : "Coming soon"} aria-pressed={category === i.id && !searching} onClick={() => {
-            setCategory(i.id); setQuery("");
-            const shapes = i.shapes?.filter((s) => s !== hide) ?? [];
-            // the form on the right follows the list, unless it already shows a shape of this category
-            if (shapes[0] && !shapes.some((s) => s === selected)) onCategory?.(shapes[0]);
-          }} className={cn(row, category === i.id && !searching && "bg-primary/10 text-primary")}>
-            <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
-          </button>
-        ))}
+        {SHEET_METAL.map((i) => {
+          const ready = !i.soon && !!i.shapes?.some((s) => s !== hide);
+          return (
+            // one that is not ready stays grey; pressed, the middle says "Soon"
+            <button key={i.id} type="button" aria-pressed={category === i.id && !searching} onClick={() => {
+              setCategory(i.id); setQuery("");
+              const shapes = ready ? i.shapes!.filter((s) => s !== hide) : [];
+              // the form on the right follows the list, unless it already shows a shape of this category
+              if (shapes[0] && !shapes.some((s) => s === selected)) onCategory?.(shapes[0]);
+            }} className={cn(row, !ready && "text-muted-foreground", category === i.id && !searching && "bg-primary/10 text-primary")}>
+              <span className="flex-1">{i.label}</span><ChevronRight className="h-3 w-3" />
+            </button>
+          );
+        })}
         <div className="mt-1 border-t border-border pt-1">
           {nav("favorites", "Favorites", <Star className="h-4 w-4 text-amber-500" />)}
           {nav("recent", "Recent", <Clock className="h-4 w-4" />)}
@@ -167,6 +171,11 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
             <div className={grid}>{libraryShapes("basic", query).map((s) => shapeCard(s.shape))}</div>
             {!libraryShapes("basic", query).length && <p className="text-xs text-muted-foreground">No shape matches “{query.trim()}”. Use Manual Drawing for other outlines.</p>}
           </>
+        ) : picked && (picked.soon || !picked.shapes) ? (
+          <>
+            <p className={heading}>{picked.label}</p>
+            <p role="status" className="rounded-lg border border-dashed border-border p-8 text-center text-lg font-semibold text-muted-foreground">Soon</p>
+          </>
         ) : category === "branches" && branchCards ? (
           branchCards
         ) : category === "basic" ? (
@@ -182,7 +191,7 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
             {favorites.length ? <div className={grid}>{favorites.map(shapeCard)}</div> : <p className="text-xs text-muted-foreground">Press the star on a shape to keep it here.</p>}
             <p className={cn(heading, "mt-3")}>Templates</p>
             {!templates.length && <p className="text-xs text-muted-foreground">Use Save as Template to keep a shape with its sizes.</p>}
-            {templates.map((t) => (
+            {templates.filter((t) => !SOON_SHAPES.includes(t.shape)).map((t) => (
               <div key={t.name} className="mb-1 flex items-center gap-2 rounded-md border border-border p-2 text-xs">
                 <button type="button" className="flex-1 text-left font-medium" onClick={() => onTemplate(t)}><Pencil className="mr-1.5 inline h-3 w-3" />{t.name}</button>
                 <button type="button" className="text-destructive" onClick={() => onRemoveTemplate(t.name)}>Remove</button>

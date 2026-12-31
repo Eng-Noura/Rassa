@@ -4,7 +4,7 @@ import type { LibraryKey } from "./shape-catalog";
 import type { Thumb } from "./shape-3d";
 
 export type OneD = "profile" | "rod" | "flatbar" | "bar" | "pipe";
-export interface MenuItem { id: string; label: string; thumb?: Thumb; shapes?: LibraryKey[]; open?: OneD }
+export interface MenuItem { id: string; label: string; thumb?: Thumb; shapes?: LibraryKey[]; /** built, but switched off for now */ soon?: boolean; open?: OneD }
 
 export const BASIC: LibraryKey[] = ["Rectangle", "Triangle", "Trapezoid", "Circle", "Arc", "Cone", "Cylinder"];
 
@@ -16,8 +16,8 @@ export const LINEAR: MenuItem[] = [
 export const SHEET_METAL: (MenuItem & { thumb: Thumb; card: string })[] = [
   { id: "cones", label: "Cones", card: "Cone", thumb: "cone", shapes: ["Cone"] },
   { id: "cylinders", label: "Cylinders", card: "Cylinder", thumb: "cylinder", shapes: ["Cylinder", "Cylinder part"] },
-  { id: "branches", label: "Branches", card: "Branch", thumb: "branch", shapes: ["Branch"] },
-  { id: "elbows", label: "Elbows", card: "Elbow", thumb: "elbow", shapes: ["Elbow"] },
+  { id: "branches", label: "Branches", card: "Branch", thumb: "branch", shapes: ["Branch"], soon: true },
+  { id: "elbows", label: "Elbows", card: "Elbow", thumb: "elbow", shapes: ["Elbow"], soon: true },
   { id: "transitions", label: "Transitions", card: "Transition", thumb: "transition" },
   { id: "bends", label: "Segmented Bends", card: "Segmented Bend", thumb: "bend" },
   { id: "breeches", label: "Breeches", card: "Breeches", thumb: "breeches" },
@@ -30,5 +30,8 @@ export const SHEET_METAL: (MenuItem & { thumb: Thumb; card: string })[] = [
   { id: "chutes", label: "Rectangular Chutes", card: "Rectangular Chutes", thumb: "chute" },
   { id: "other", label: "Other Shapes and Tools", card: "Other Shapes & Tools", thumb: "other" },
 ];
+
+/** not to be picked for a new part, wherever it is listed */
+export const SOON_SHAPES: LibraryKey[] = SHEET_METAL.flatMap((i) => (i.soon ? i.shapes ?? [] : []));
 
 export interface Stored { name: string; shape: LibraryKey; values: Record<string, unknown> }

@@ -14,8 +14,8 @@ export const TOPICS: Topic[] = [
   ] },
   { category: "Pipes and branches", questions: [
     ["How do I add a pipe?", "1. Add Part > Pipes.\n2. Choose the size, then the wall thickness.\n3. Enter the length and quantity, then add it."],
-    ["How do I add a branch?", "1. Add Part > Branches.\n2. Choose T-Branch, Angled or Offset.\n3. Enter both diameters and walls, the angle and the length.\n4. Check the 3D model, then Add to Part List."],
-    ["Why is my branch rejected?", "Read the message beside the robot. Usually the branch is larger than the main, the offset passes its side, the angle is outside 15° to 90°, or the hole runs off the main pipe."],
+    ["How do I add a branch?", "Branches are coming soon. For now you cannot add a new one from Add Part."],
+    ["Why is my branch rejected?", "Adding new branches is switched off for now. It is coming soon."],
   ] },
   { category: "2D nesting", questions: [
     ["How do I nest plates?", "1. Open 2D Nesting.\n2. Press Import plates from Part List (or Import parts for files).\n3. Set the sheet sizes and settings.\n4. Press Optimize nest.\n5. Save nest."],
