@@ -27,3 +27,7 @@ it("warns about badly used sheets, worst first", () => {
   const text = lowSheetWarning([{ sheet: 4, use: 30 }, { sheet: 1, use: 7.2 }], "en");
   expect(text.indexOf("Sheet 1: 7.2%")).toBeLessThan(text.indexOf("Sheet 4: 30.0%"));
 });
+
+it.each(["كام بارت هنا محتاج يتقص", "لا اقصد يتقسم", "في كام بارت محتاج يتقسم", "how many parts need splitting?"])("%s asks about segmentation", (q) => {
+  expect(projectFact(q)).toBe("segment");
+});

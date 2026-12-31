@@ -12,6 +12,19 @@ export async function loadFacts(projectId: string, fact: Fact): Promise<Facts> {
   if (fact === "material" || fact === "thickness" || fact === "parts") {
     const drawings: { parts?: { description: string; partType: string; material: string | null; thicknessMm: number | null }[] }[] = await get(`/api/takeoff/drawings?projectId=${projectId}`);
     facts.parts = drawings.flatMap((d) => d.parts ?? []).map((p) => ({ name: p.description, partType: p.partType, material: p.material, thicknessMm: p.thicknessMm }));
+  } else if (fact === "segment") {
+    const [{ data }, { decodeSnapshot }, { makeSettings }, { classifyAll }] = await Promise.all([
+      get(`/api/nesting/workspace?kind=2D&projectId=${projectId}`), import("@/features/nesting/nest-boost/persist"),
+      import("@/features/nesting/nest-boost/engine"), import("@/features/nesting/segmentation/fit"),
+    ]);
+    const snap = decodeSnapshot(data);
+    if (snap?.groups.length) {
+      // the same rule as the "Needs segmentation" button on the 2D Nesting page
+      const c = snap.cfg;
+      const v = { W: Number(c.W), H: Number(c.H), mg: Number(c.mg), gp: Number(c.gp), cell: Number(c.cell), ro: Number(c.ro) };
+      const fit = classifyAll(snap.groups, makeSettings(v));
+      facts.segment = { names: snap.groups.filter((g) => !g.seg && fit.get(g.id)?.status === "NEEDS_SEGMENTATION").map((g) => g.name) };
+    }
   } else if (fact === "bars") {
     const [{ data }, { overallStats }] = await Promise.all([get(`/api/nesting/workspace?kind=1D&projectId=${projectId}`), import("@/features/nesting/nest-boost-1d/engine")]);
     if (data?.result?.layouts?.length) facts.nest1d = { bars: overallStats(data.result, data.sources ?? []).bars };

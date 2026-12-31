@@ -3,7 +3,7 @@
 import { normalise } from "./assistant-search";
 import type { Lang } from "./assistant-text";
 
-export type Fact = "material" | "thickness" | "parts" | "sheets" | "bars" | "use" | "left";
+export type Fact = "material" | "thickness" | "parts" | "sheets" | "bars" | "use" | "left" | "segment";
 
 /** a sheet used below this is worth a word */
 export const LOW_USE = 50;
@@ -25,6 +25,8 @@ export interface Facts {
   /** the saved 2D nest; null = never run */
   nest2d: { sheets: number; use: number; placed: number; left: number; low: LowSheet[] } | null;
   nest1d: { bars: number } | null;
+  /** parts too big for the 2D sheets; null = no parts imported there yet */
+  segment?: { names: string[] } | null;
 }
 
 export const PROJECT_QUESTIONS: Record<Fact, Record<Lang, string>> = {
@@ -34,6 +36,7 @@ export const PROJECT_QUESTIONS: Record<Fact, Record<Lang, string>> = {
   sheets: { en: "How many sheets did I use?", ar: "استخدمت كام لوح؟" },
   bars: { en: "How many bars did I use?", ar: "استخدمت كام عود؟" },
   use: { en: "What is my material utilization?", ar: "نسبة استغلال الخامة كام؟" },
+  segment: { en: "How many parts need segmentation?", ar: "كام قطعة محتاجة تتقسم؟" },
   left: { en: "How many pieces are not nested yet?", ar: "فاضل كام قطعة ماترصتش؟" },
 };
 
@@ -41,7 +44,10 @@ export const PROJECT_QUESTIONS: Record<Fact, Record<Lang, string>> = {
 export function projectFact(text: string): Fact | null {
   const q = normalise(text);
   if (/ازاي|طريقه|how (do|to|can)/.test(q)) return null;
-  if (!/كام|كم |عدد|فاضل|نسبه|استخدمت|how (many|much)|what is my|utili[sz]ation/.test(q)) return null;
+  // "لا اقصد يتقسم": a correction of the last question still asks for the number
+  if (!/كام|كم |عدد|فاضل|نسبه|استخدمت|اقصد|قصدي|i mean|how (many|much)|what is my|utili[sz]ation/.test(q)) return null;
+  // before "parts": "كام بارت محتاج يتقسم" (people also say يتقص for this)
+  if (/(ي|ت|م)ت?ق(سم|ص)|تقسيم|segment|split/.test(q)) return "segment";
   if (/خامه|material(?! utili)/.test(q) && !/استغلال|utili/.test(q)) return "material";
   if (/تخانه|سمك|thickness/.test(q)) return "thickness";
   if (/استغلال|هالك|utili|waste/.test(q)) return "use";
@@ -60,6 +66,15 @@ export function projectAnswer(fact: Fact, f: Facts, lang: Lang): string {
     if (!rows.length) return ar ? `مفيش أصناف ناقصها ${what}.` : `No rows are missing a ${what}.`;
     const names = rows.slice(0, 5).map((p) => `• ${p.name}`).join("\n") + (rows.length > 5 ? "\n…" : "");
     return `${ar ? `فيه ${rows.length} صنف في الـ Part List من غير ${what}:` : `Part List rows without a ${what}: ${rows.length}`}\n${names}`;
+  }
+  if (fact === "segment") {
+    const s = f.segment;
+    if (!s) return ar ? "مفيش قطع في 2D Nesting لسه. دوس Import plates from Part List الأول." : "There are no parts in 2D Nesting yet. Press Import plates from Part List first.";
+    if (!s.names.length) return ar ? "مفيش قطع محتاجة تتقسم." : "No part needs segmentation.";
+    const names = s.names.slice(0, 5).map((n) => `• ${n}`).join("\n") + (s.names.length > 5 ? "\n…" : "");
+    return ar
+      ? `فيه ${s.names.length} قطعة محتاجة تتقسم:\n${names}\nتقدر تشوفهم من زرار Needs segmentation في 2D Nesting.`
+      : `Parts that need segmentation: ${s.names.length}\n${names}\nSee them with the Needs segmentation button in 2D Nesting.`;
   }
   if (fact === "parts") {
     const plates = f.parts.filter((p) => p.partType === "PLATE").length;

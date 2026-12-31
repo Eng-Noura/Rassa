@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
-import { snText, type Group, type OptResult, type Settings } from "../nest-boost/engine";
+import { savedCut } from "../nest-boost/cut-length";
+import { sides, snText, type Group, type OptResult, type Settings } from "../nest-boost/engine";
 import { addImageAt, addKeyValues, addTable, addTitle, pct, round, sheetName, stamp, workbookToBlob, type Cell } from "./excel-common";
 import { addRawMaterialSheet, countText, split, type RawRow } from "./raw-material";
 
@@ -29,6 +30,10 @@ interface SheetRow {
   sheetKg: number | null;
   usedKg: number | null;
   scrapKg: number | null;
+  /** what is really cut: a shared edge once, the stock sheet's border not at all */
+  cutM: number;
+  /** every part's outline and holes */
+  totalM: number;
 }
 
 const kg = (m2: number, th: number) => (th > 0 ? round(m2 * th * DENSITY, 2) : null);
@@ -40,7 +45,12 @@ export function collectSheetRows(result: OptResult, S: Settings): SheetRow[] {
     const sheetM2 = (W * H) / 1e6;
     const usedM2 = sh.items.reduce((s, it) => s + it.g.area, 0) / 1e6;
     const scrapM2 = Math.max(0, sheetM2 - usedM2);
+    const total = sh.items.reduce((s, it) => s + it.g.per, 0);
+    const rings = sh.items.flatMap((it) => { const r = sides(it); return [...r.o, ...r.h]; });
+    const cut = Math.max(0, total - savedCut(rings, sh.stockW ?? S.W, sh.stockH ?? S.H));
     return {
+      cutM: round(cut / 1000),
+      totalM: round(total / 1000),
       no: i + 1,
       material: sh.material || "—",
       th: sh.th,
@@ -100,11 +110,11 @@ export function addNestedPlatesSheet(wb: ExcelJS.Workbook, name: string, input: 
     return ws;
   }
   const rows = collectSheetRows(input.result, input.S);
-  const by = new Map<string, { material: string; th: number; n: number; parts: number; sheetM2: number; usedM2: number; scrapM2: number; usedKg: number; scrapKg: number }>();
+  const by = new Map<string, { material: string; th: number; n: number; parts: number; sheetM2: number; usedM2: number; scrapM2: number; usedKg: number; scrapKg: number; cutM: number; totalM: number }>();
   for (const x of rows) {
     const k = `${x.material}|${x.th}`;
-    const e = by.get(k) ?? { material: x.material, th: x.th, n: 0, parts: 0, sheetM2: 0, usedM2: 0, scrapM2: 0, usedKg: 0, scrapKg: 0 };
-    e.n += 1; e.parts += x.parts; e.sheetM2 += x.sheetM2; e.usedM2 += x.usedM2; e.scrapM2 += x.scrapM2; e.usedKg += x.usedKg ?? 0; e.scrapKg += x.scrapKg ?? 0;
+    const e = by.get(k) ?? { material: x.material, th: x.th, n: 0, parts: 0, sheetM2: 0, usedM2: 0, scrapM2: 0, usedKg: 0, scrapKg: 0, cutM: 0, totalM: 0 };
+    e.n += 1; e.parts += x.parts; e.sheetM2 += x.sheetM2; e.usedM2 += x.usedM2; e.scrapM2 += x.scrapM2; e.usedKg += x.usedKg ?? 0; e.scrapKg += x.scrapKg ?? 0; e.cutM += x.cutM; e.totalM += x.totalM;
     by.set(k, e);
   }
   const groups = [...by.values()].sort((a, b) => a.th - b.th || a.material.localeCompare(b.material));
@@ -117,8 +127,9 @@ export function addNestedPlatesSheet(wb: ExcelJS.Workbook, name: string, input: 
       { header: "Material", width: 20 }, { header: "Thickness (mm)", fmt: "0.##" }, { header: "Sheets used", sum: true }, { header: "Parts nested", sum: true },
       { header: "Used area (m²)", fmt: "#,##0.000", sum: true }, { header: "Scrap area (m²)", fmt: "#,##0.000", sum: true },
       { header: "Utilization %", fmt: "0.0" }, { header: "Used weight (kg)", fmt: "#,##0.00", sum: true }, { header: "Scrap weight (kg)", fmt: "#,##0.00", sum: true },
+      { header: "Cut length (m)", fmt: "#,##0.000", sum: true }, { header: "Total length (m)", fmt: "#,##0.000", sum: true },
     ],
-    groups.map((e) => [e.material || "—", e.th || null, e.n, e.parts, round(e.usedM2), round(e.scrapM2), pct(e.usedM2, e.sheetM2), round(e.usedKg, 2), round(e.scrapKg, 2)]),
+    groups.map((e) => [e.material || "—", e.th || null, e.n, e.parts, round(e.usedM2), round(e.scrapM2), pct(e.usedM2, e.sheetM2), round(e.usedKg, 2), round(e.scrapKg, 2), round(e.cutM), round(e.totalM)]),
     { label: "TOTAL", overrides: { 6: pct(T.used, T.sheet) } },
   );
   r += 2;
@@ -130,8 +141,9 @@ export function addNestedPlatesSheet(wb: ExcelJS.Workbook, name: string, input: 
       { header: "Sheet #" }, { header: "Material" }, { header: "Thickness (mm)", fmt: "0.##" }, { header: "Size (mm)", width: 16 }, { header: "Parts", sum: true },
       { header: "Used area (m²)", fmt: "#,##0.000", sum: true }, { header: "Scrap area (m²)", fmt: "#,##0.000", sum: true },
       { header: "Utilization %", fmt: "0.0" }, { header: "Scrap weight (kg)", fmt: "#,##0.00", sum: true },
+      { header: "Cut length (m)", fmt: "#,##0.000", sum: true }, { header: "Total length (m)", fmt: "#,##0.000", sum: true },
     ],
-    rows.map((x) => [x.no, x.material, x.th || null, `${x.W} × ${x.H}`, x.parts, x.usedM2, x.scrapM2, pct(x.usedM2, x.sheetM2), x.scrapKg]),
+    rows.map((x) => [x.no, x.material, x.th || null, `${x.W} × ${x.H}`, x.parts, x.usedM2, x.scrapM2, pct(x.usedM2, x.sheetM2), x.scrapKg, x.cutM, x.totalM]),
     { label: "TOTAL", overrides: { 7: pct(T.used, T.sheet) } },
   );
   r += 1;
@@ -167,8 +179,9 @@ export function add2DSheets(wb: ExcelJS.Workbook, input: Report2DInput, prefix =
       { header: "Size (mm)", width: 16 }, { header: "Parts", sum: true },
       { header: "Used area (m²)", fmt: "#,##0.000", sum: true }, { header: "Scrap area (m²)", fmt: "#,##0.000", sum: true },
       { header: "Utilization %", fmt: "0.0" }, { header: "Scrap weight (kg)", fmt: "#,##0.00", sum: true },
+      { header: "Cut length (m)", fmt: "#,##0.000", sum: true }, { header: "Total length (m)", fmt: "#,##0.000", sum: true },
     ],
-    rows.map((x) => [x.no, x.material, x.th || null, `${x.W} × ${x.H}`, x.parts, x.usedM2, x.scrapM2, pct(x.usedM2, x.sheetM2), x.scrapKg]),
+    rows.map((x) => [x.no, x.material, x.th || null, `${x.W} × ${x.H}`, x.parts, x.usedM2, x.scrapM2, pct(x.usedM2, x.sheetM2), x.scrapKg, x.cutM, x.totalM]),
     { label: "TOTAL", overrides: { 7: pct(T.used, T.sheet) } },
   );
 

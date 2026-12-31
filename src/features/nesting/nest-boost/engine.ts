@@ -1,6 +1,7 @@
 // Nest Boost engine — DXF parsing, part separation and grid-based sheet nesting.
 import { developMiter, type MiterShape } from "@/lib/develop/miter";
 import { tidyPack } from "./tidy";
+import { exactFill } from "./exact-fill";
 import { UNIT, boxesClear, cellSpan, isRect, partsClear, type Box } from "./exact-rect";
 // Pure client-side code (uses Path2D / canvas), no server or database involved.
 
@@ -1892,6 +1893,31 @@ function marginFreeSheets(S: Settings, parts: Group[], rots: number[]): Sheet[] 
 
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
+/**
+ * Sheets that plain rectangles divide exactly: no edge margin and no spacing. `rest` is what still has to be nested.
+ * The caller stamps thickness / material / sheet size.
+ */
+function exactSheets(S: Settings, parts: Group[], rots: number[]): { sheets: Sheet[]; rest: Group[] } {
+  const upright = rots.find((r) => r % 180 === 0), quarter = rots.find((r) => r % 180 === 90);
+  const rects = parts.filter((g) => isRect(g, 0));
+  const found = exactFill(rects.map((g) => ({ w: g.w, h: g.h, keep: upright !== undefined, turn: quarter !== undefined })), S.W, S.H);
+  const taken = new Map<Group, number>();
+  const sheets = found.map((strips): Sheet => ({
+    items: strips.map((s) => {
+      const g = rects[s.i]!;
+      taken.set(g, (taken.get(g) ?? 0) + 1);
+      return { g, rot: s.turned ? quarter! : upright!, x: s.x, y: s.y };
+    }),
+    th: 0, material: "", used: 0, solo: true, mg: 0, gp: 0,
+  }));
+  const rest = parts.filter((g) => {
+    const n = taken.get(g) ?? 0;
+    if (n) taken.set(g, n - 1);
+    return !n;
+  });
+  return { sheets, rest };
+}
+
 /** The sheet sources that apply to a lot (thickness + material): limited quantities first (in the order given), then unlimited ones. */
 export function sourcesForLot(sources: SheetSource2D[], th: number, material: string): SheetSource2D[] {
   const m = sources.filter(
@@ -2042,7 +2068,19 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
       const cand: Group[] = [];
       const next: Group[] = [];
       const whole: Group[] = [];
-      for (const g of rem) {
+      const split = exactSheets(Ss, rem, R);
+      for (const sh of split.sheets) {
+        if (cap <= 0) {
+          next.push(...sh.items.map((x) => x.g));
+          continue;
+        }
+        cap--;
+        stamp(sh);
+        sh.mg = 0;
+        sh.gp = 0;
+        done.push(sh);
+      }
+      for (const g of split.rest) {
         if (soloRot(g, Ss, R) !== null) whole.push(g);
         else if (fitsUsable(g, Ss, R)) cand.push(g);
         else next.push(g);
@@ -2133,7 +2171,13 @@ export async function runOptimize(groups: Group[], o: OptimizeOptions): Promise<
     // together when there is room; the part spacing stays between them.
     const sub: Group[] = [];
     const whole: Group[] = [];
-    for (const g of lot) (soloRot(g, S, R) === null ? sub : whole).push(g);
+    const split = exactSheets(S, lot, R);
+    for (const sh of split.sheets) {
+      sh.th = th;
+      sh.material = material;
+      done.push(sh);
+    }
+    for (const g of split.rest) (soloRot(g, S, R) === null ? sub : whole).push(g);
     for (const sh of marginFreeSheets(S, whole, R)) {
       sh.th = th;
       sh.material = material;

@@ -1,8 +1,9 @@
 "use client";
 import * as React from "react";
+import { savedCut } from "./cut-length";
 import { useImportMode } from "../import-mode-dialog";
 import { createPortal } from "react-dom";
-import { Sparkles, Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { Ruler, Sparkles, Check, ChevronDown, Circle as CircleIcon, Copy, Download, Eye, FolderInput, Gauge, Info, Layers, Loader2, Maximize2, Minimize2, MoreVertical, PackageCheck, Plus, Recycle, Redo2, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useTakeoffProject } from "@/features/takeoff/project-context";
@@ -55,7 +56,7 @@ resizeSheet,
 rotate,
 regap,runOptimize,
 canContinueOn,
-sheetStats,
+sides, sheetStats,
 startGroupDrag,
 startNew,syncUnplaced,partCounts, snText,
 type Counters,
@@ -1603,8 +1604,11 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     const util = sheetA > 0 ? (100 * usedA) / sheetA : 0;
     // outline plus holes of every piece; a segmented original is cut as its segments, so it is left out
     const cutPlacedM = result.sheets.reduce((s, sh) => s + sh.items.reduce((t, it) => t + it.g.per, 0), 0) / 1000;
+    // what is really cut: shared edges once, edges on the sheet's own border not at all
+    const savedM = result.sheets.reduce((s, sh) => s + savedCut(sh.items.flatMap((it) => { const r = sides(it); return [...r.o, ...r.h]; }), sh.stockW ?? resS.W, sh.stockH ?? resS.H), 0) / 1000;
+    const cutRealM = Math.max(0, cutPlacedM - savedM);
     const cutAllM = groups.reduce((s, g) => (g.seg?.role === "parent" ? s : s + g.per * g.qty), 0) / 1000;
-    return { cutPlacedM, cutAllM, sheets: result.sheets.length, util, waste: Math.max(0, 100 - util), parts: partsOn, left: stillToPlace.reduce((n, x) => n + x.n, 0) };
+    return { cutRealM, cutPlacedM, cutAllM, sheets: result.sheets.length, util, waste: Math.max(0, 100 - util), parts: partsOn, left: stillToPlace.reduce((n, x) => n + x.n, 0) };
   })();
 
   return (
@@ -1960,7 +1964,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                 <KpiTile tone="success" icon={<Gauge />} label="Material utilization" value={`${kpi.util.toFixed(1)}%`} progress={kpi.util} />
                 <KpiTile tone="violet" icon={<Recycle />} label="Waste" value={`${kpi.waste.toFixed(1)}%`} hint="unused sheet area" />
                 <KpiTile tone={kpi.left > 0 ? "warning" : "primary"} icon={<PackageCheck />} label="Parts placed" value={kpi.parts} hint={kpi.left > 0 ? `${kpi.left} left to place` : "nothing left to place"} />
-                <KpiTile icon={<Scissors />} label="Cut length" value={`${kpi.cutPlacedM.toFixed(1)} m`} hint={kpi.left > 0 ? `${kpi.cutAllM.toFixed(1)} m for all parts` : "outlines and holes of all pieces"} />
+                <KpiTile icon={<Scissors />} label="Cut length" value={`${kpi.cutRealM.toFixed(1)} m`} hint="shared edges once, sheet edges not cut" />
+                <KpiTile icon={<Ruler />} label="Total length" value={`${kpi.cutPlacedM.toFixed(1)} m`} hint={kpi.left > 0 ? `${kpi.cutAllM.toFixed(1)} m for all parts` : "outlines and holes of all pieces"} />
               </div>
               </ResultSection>
               <ResultSection title="Sheets" hint={`${result.sheets.length} sheet(s)`}>
