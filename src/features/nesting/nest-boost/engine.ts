@@ -1460,7 +1460,8 @@ export function path(g: Group, rot: number, dx: number, dy: number): Path2D {
 }
 
 /** Steel grey; the shade differs a little from part to part so neighbours can still be told apart. */
-export const partColor = (g: Group) => `hsl(212 12% ${58 + (((g.cid ?? g.id) * 7) % 16)}%)`;
+/** One colour per part (golden-angle hues; red is kept free for "can't place here"). */
+export const partColor = (g: Group) => `hsl(${Math.round(20 + (((g.cid ?? g.id) * 137.508) % 320))} 62% 72%)`;
 
 /** Two identical right/any triangles nested as one rectangle-ish pair. */
 export function pairOf(g: Group, common: boolean, gap: number): Group | null {
@@ -3222,6 +3223,8 @@ export interface DrawExtras {
   dpr?: number;
   /** Measure tool: segment in mm (drawn with its length). */
   measure?: { a: Pt; b: Pt } | null;
+  /** Measure tool: the point the pointer is snapped to. */
+  snap?: Pt | null;
 }
 
 export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settings, selItem: Item | null, selBad = false, extra?: DrawExtras) {
@@ -3251,8 +3254,16 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
     c.globalAlpha = 1;
     if (extra?.sel?.has(it)) {
       c.strokeStyle = extra.selBad ? "#dc2626" : "#2563eb";
-      c.lineWidth = 2.5 * u / k;
+      // white halo + dashed outline: stays visible on every part colour
+      const col = c.strokeStyle;
+      c.strokeStyle = "#fff";
+      c.lineWidth = 4.5 * u / k;
       c.stroke(P);
+      c.strokeStyle = col;
+      c.lineWidth = 2.5 * u / k;
+      c.setLineDash([7 * u / k, 3 * u / k]);
+      c.stroke(P);
+      c.setLineDash([]);
       c.lineWidth = u / k;
     }
   }
@@ -3319,6 +3330,12 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
     c.fill();
     c.fillStyle = "#fff";
     c.fillText(label, lx + w / 2, ly + 9.5 * u);
+  }
+  if (extra?.snap) {
+    const sx = extra.snap[0] * k, sy = cv.height - extra.snap[1] * k;
+    c.strokeStyle = "#7c3aed";
+    c.lineWidth = 2 * u;
+    c.strokeRect(sx - 5 * u, sy - 5 * u, 10 * u, 10 * u);
   }
   const an = extra?.angle;
   if (an) {

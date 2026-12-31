@@ -64,9 +64,10 @@ type Group,isExact,
 type MultiSel,
 type OptResult,
 type Pt,
-type Sel,type Settings
+type Sel,type Settings,type Sheet
 } from "./engine";
 import { copyGroup } from "./duplicate";
+import { arraySelection, fillSheet, pasteClip, piecesLeft, toClip, type Added, type ClipPart } from "./manual-place";
 import { lotSettingsOf, syncSheetLots } from "./nest-helpers";
 import { deepNest } from "./deep-nest";
 import { sparrowSolver } from "./hooks/sparrow-solver";
@@ -208,6 +209,11 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const [activeNestId, setActiveNestId] = React.useState<number | null>(null);
 
   const selRef = React.useRef<Sel | null>(null);
+  // copy / paste and array of parts on the sheets
+  const pointerRef = React.useRef<{ sheet: Sheet; at: Pt } | null>(null);
+  const clipRef = React.useRef<ClipPart[]>([]);
+  const [clipCount, setClipCount] = React.useState(0);
+  const [arr, setArr] = React.useState({ cols: 2, rows: 1 });
   const runRef = React.useRef(0);
   const chargingRef = React.useRef(false);
   const stopRef = React.useRef(false);
@@ -1061,6 +1067,83 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     return () => register2D(null);
   }, [result, running, getReportInput]);
 
+  /** After Array / Fill / Paste: select the new copies and say why it stopped early, if it did. */
+  const finishAdd = React.useCallback(
+    (sh: Sheet, added: Added) => {
+      const r = resultRef.current;
+      if (!r) return;
+      const why = added.stopped === "qty" ? "no pieces left in the part list" : added.stopped === "room" ? "no more room on this sheet" : "";
+      if (added.items.length) {
+        r.manual = true;
+        multiRef.current = { sh, idx: r.sheets.indexOf(sh), items: added.items };
+        toast.success(`${added.items.length} added${why ? ` — stopped: ${why}` : ""}`);
+        bump();
+      } else toast.info(why ? `Nothing added: ${why}` : "Nothing added");
+    },
+    [bump],
+  );
+
+  const addCopies = React.useCallback(
+    (mode: "array" | "fill") => {
+      const r = resultRef.current;
+      const ms = multiRef.current;
+      if (!r || !resS || !ms || ms.drag || ms.carry || selRef.current) return;
+      const gs = groupsRef.current;
+      finishAdd(ms.sh, mode === "fill" ? fillSheet(r, gs, ms.sh, resS, ms.items) : arraySelection(r, gs, ms.sh, resS, ms.items, arr.cols, arr.rows));
+    },
+    [resS, arr, finishAdd],
+  );
+
+  const copySelected = React.useCallback(() => {
+    const ms = multiRef.current;
+    if (!ms || selRef.current) return false;
+    clipRef.current = toClip(ms.items);
+    setClipCount(clipRef.current.length);
+    toast.success(`${clipRef.current.length} part(s) copied — Ctrl+V pastes at the pointer`);
+    return true;
+  }, []);
+
+  const pasteCopied = React.useCallback(
+    (atPointer: boolean) => {
+      const r = resultRef.current;
+      const clip = clipRef.current;
+      if (!r || !resS || !clip.length || selRef.current || multiRef.current?.drag || multiRef.current?.carry) return false;
+      const p = atPointer && pointerRef.current && r.sheets.includes(pointerRef.current.sheet) ? pointerRef.current : null;
+      const sh = p?.sheet ?? multiRef.current?.sh;
+      if (!sh) return false;
+      if (clip.some((c) => (c.g.th || 0) !== (sh.th || 0) || (c.g.material || "") !== (sh.material || ""))) {
+        toast.warning("This sheet has another material / thickness than the copied parts");
+        return true;
+      }
+      finishAdd(sh, pasteClip(r, groupsRef.current, sh, resS, clip, p?.at ?? null));
+      return true;
+    },
+    [resS, finishAdd],
+  );
+
+  // Ctrl+C / Ctrl+V / Ctrl+A (physical keys, so they work on an Arabic keyboard layout too)
+  React.useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if ((e.target as HTMLElement | null)?.closest?.("input,textarea,select,[contenteditable=true]")) return;
+      if (e.code === "KeyC" && !window.getSelection()?.toString()) {
+        if (copySelected()) e.preventDefault();
+      } else if (e.code === "KeyV") {
+        if (pasteCopied(true)) e.preventDefault();
+      } else if (e.code === "KeyA") {
+        const r = resultRef.current;
+        const sh = multiRef.current?.sh ?? pointerRef.current?.sheet;
+        if (!r || !sh?.items.length || !r.sheets.includes(sh) || selRef.current) return;
+        e.preventDefault();
+        multiRef.current = { sh, idx: r.sheets.indexOf(sh), items: [...sh.items] };
+        bump();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, copySelected, pasteCopied, bump]);
+
   /** Ctrl+Z / Ctrl+Y (also the buttons): step through hand edits of the nest. Not while something is in hand. */
   const stepHistory = React.useCallback(
     (dir: "undo" | "redo") => {
@@ -1079,11 +1162,10 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       // let text fields keep their own undo
       if ((e.target as HTMLElement | null)?.closest?.("input,textarea,select,[contenteditable=true]")) return;
-      const k = e.key.toLowerCase();
-      if (k === "z" && !e.shiftKey) {
+      if (e.code === "KeyZ" && !e.shiftKey) {
         e.preventDefault();
         stepHistory("undo");
-      } else if (k === "y" || (k === "z" && e.shiftKey)) {
+      } else if (e.code === "KeyY" || (e.code === "KeyZ" && e.shiftKey)) {
         e.preventDefault();
         stepHistory("redo");
       }
@@ -1111,12 +1193,12 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
           removeSelected();
           return;
         }
-        if (e.key === "r" || e.key === "R") {
+        if (e.code === "KeyR" && !e.ctrlKey && !e.metaKey) {
           rotateSelection(90);
           return;
         }
         // S while several parts are being moved together: the one under the pointer stays in hand, the rest go back
-        if ((e.key === "s" || e.key === "S") && !e.ctrlKey && !e.metaKey && !e.altKey && ms.drag && ms.items.length > 1) {
+        if (e.code === "KeyS" && !e.ctrlKey && !e.metaKey && !e.altKey && ms.drag && ms.items.length > 1) {
           e.preventDefault();
           if (separateGroup(ms, resS)) {
             toast.info("Separated — the other part(s) went back to their last position");
@@ -1153,7 +1235,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         e.preventDefault();
         moveTo(sel, resS, sel.it.x + m[0], sel.it.y + m[1]);
         bump();
-      } else if (e.key === "r" || e.key === "R") {
+      } else if (e.code === "KeyR" && !e.ctrlKey && !e.metaKey) {
         rotate(sel, resS, 90);
         bump();
       }
@@ -1255,7 +1337,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
             <p className="flex items-start gap-2 rounded-lg border border-dashed border-border bg-muted/20 p-2 text-xs text-muted-foreground">
               <Layers className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
-                Pick a part up on a sheet to move or rotate it, or drag a box around several parts to select them. Ctrl+Z / Ctrl+Y undo and redo.
+                Pick a part up on a sheet to move or rotate it, or drag a box around several parts to select them (Ctrl+click adds one). Select parts to copy or array them. Ctrl+Z / Ctrl+Y undo and redo.
               </span>
             </p>
           )}
@@ -1287,6 +1369,29 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                 </>
               ) : (
                 <>
+                  <Button variant="secondary" size="sm" onClick={copySelected} title="Copy (Ctrl+C)">
+                    <Copy /> Copy
+                  </Button>
+                  <Button variant="secondary" size="sm" disabled={!clipCount} onClick={() => pasteCopied(false)} title="Paste into free space (Ctrl+V pastes at the pointer)">
+                    Paste
+                  </Button>
+                  {(() => {
+                    const r = resultRef.current;
+                    const picked = [...new Map((multiRef.current?.items ?? []).map((it) => [it.g.cid ?? it.g.id, it.g])).values()];
+                    const left = r ? picked.reduce((t, g) => t + piecesLeft(r, groupsRef.current, g), 0) : 0;
+                    const field = "h-8 w-14 rounded-md border border-input bg-card px-1 text-xs";
+                    const num = (v: string) => Math.max(1, Math.min(999, Math.floor(Number(v)) || 1));
+                    return (
+                      <span className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-xs">
+                        <b>Array</b>
+                        <label className="flex items-center gap-1">Columns <input type="number" min={1} className={field} value={arr.cols} onChange={(e) => setArr({ ...arr, cols: num(e.target.value) })} /></label>
+                        <label className="flex items-center gap-1">Rows <input type="number" min={1} className={field} value={arr.rows} onChange={(e) => setArr({ ...arr, rows: num(e.target.value) })} /></label>
+                        <Button size="sm" disabled={!left} onClick={() => addCopies("array")}>Add</Button>
+                        <Button size="sm" variant="secondary" disabled={!left} onClick={() => addCopies("fill")} title="Add copies wherever they fit, until the pieces or the room run out">Fill sheet</Button>
+                        <span className="tabular-nums text-muted-foreground">{left ? `${left} left` : "No pieces left"}</span>
+                      </span>
+                    );
+                  })()}
                   <Button variant="secondary" size="sm" onClick={() => { multiRef.current = null; bump(); }}>
                     Clear selection
                   </Button>
@@ -1947,7 +2052,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       ref={fs === i ? fsBoxRef : undefined}
                       className={fs === i ? "min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]" : undefined}
                     >
-                      <SheetCanvas sheet={sh} index={i} S={resS} width={fs === i ? fsWidth : width} selRef={selRef} version={version} heldIdx={held ? held.idx : null} dragRef={dragRef} multiRef={multiRef} selectMode={selectMode} fullscreen={fs === i} lotOf={lotOfPart} onChange={bump} />
+                      <SheetCanvas sheet={sh} index={i} S={resS} width={fs === i ? fsWidth : width} selRef={selRef} version={version} heldIdx={held ? held.idx : null} dragRef={dragRef} multiRef={multiRef} selectMode={selectMode} fullscreen={fs === i} lotOf={lotOfPart} pointerRef={pointerRef} onChange={bump} />
                     </div>
                   </div>
                 );

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { flushSync } from "react-dom";
+import { Ruler } from "lucide-react";
 import { angleClick } from "../angle-feedback";
 import { SheetLotBadge } from "../sheet-strip";
 import {
@@ -38,6 +39,8 @@ export interface SheetCanvasProps {
   selectMode: boolean;
   /** True when the sheet is shown full screen: the parent box is then the scroll container while zoomed. */
   fullscreen?: boolean;
+  /** Last pointer position over any sheet, for Ctrl+V. */
+  pointerRef?: React.MutableRefObject<{ sheet: Sheet; at: Pt } | null>;
   onChange: () => void;
 }
 
@@ -70,7 +73,7 @@ export const MAX_SIDE_PX = 16000;
 
 export const MAX_AREA_PX = 28e6;
 
-export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, dragRef, multiRef, selectMode, fullscreen, lotOf, onChange }: SheetCanvasProps) {
+export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, dragRef, multiRef, selectMode, fullscreen, lotOf, pointerRef, onChange }: SheetCanvasProps) {
   const ref = React.useRef<HTMLCanvasElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
@@ -79,17 +82,21 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
   const [hover, setHover] = React.useState<HoverInfo | null>(null);
   const [measureOn, setMeasureOn] = React.useState(false);
   const measureRef = React.useRef<{ a: Pt; b: Pt; done: boolean } | null>(null);
+  const snapRef = React.useRef<Pt | null>(null);
   const lastHover = React.useRef(0);
   const overRef = React.useRef(false);
 
   // --- zoom (Alt + wheel) -------------------------------------------------------
   const [zoom, setZoomState] = React.useState(1);
   const zoomRef = React.useRef(1);
-  const cssW = width * zoom; // size on screen, in CSS px
-  // a sheet cut from another size (a leftover, a size for this thickness) is drawn at its own stock size
-  const stockW = sheet.stockW ?? S.W;
-  const stockH = sheet.stockH ?? S.H;
-  const cssH = Math.ceil(stockH * (width / stockW)) * zoom;
+  // the drawing is the sheet at its current cut size (not the stock it came from), so a small cut isn't lost in a corner
+  const viewW = sheet.W ?? sheet.stockW ?? S.W;
+  const viewH = sheet.H ?? sheet.stockH ?? S.H;
+  // tall narrow sheets are limited by height instead of filling the whole width
+  const maxH = typeof window !== "undefined" ? Math.max(420, window.innerHeight * 0.7) : 600;
+  const baseW = Math.min(width, Math.max(240, (maxH * viewW) / viewH));
+  const cssW = baseW * zoom; // size on screen, in CSS px
+  const cssH = Math.ceil(viewH * (baseW / viewW)) * zoom;
   // Render at (at least) 2x the screen pixels so lines and text stay sharp, even on 1x monitors and when
   // zoomed; capped so the back-buffer stays within what browsers can allocate.
   const devDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
@@ -97,8 +104,8 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
     0.5,
     Math.min(Math.max(devDpr, 2), MAX_SIDE_PX / cssW, MAX_SIDE_PX / cssH, Math.sqrt(MAX_AREA_PX / (cssW * cssH))),
   );
-  const k = (cssW / stockW) * ratio; // back-buffer pixels per mm
-  const h = Math.ceil(stockH * k);
+  const k = (cssW / viewW) * ratio; // back-buffer pixels per mm
+  const h = Math.ceil(viewH * k);
   const bufW = Math.round(cssW * ratio);
   const getScroller = React.useCallback(
     () => (fullscreen ? scrollRef.current?.parentElement?.parentElement : scrollRef.current) ?? null,
@@ -156,6 +163,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
       angle: angleBadge(sheet, selRef.current, ms),
       dpr: ratio,
       measure: measureRef.current,
+      snap: snapRef.current,
     });
   }, [sheet, k, S, selRef, multiRef, ratio]);
 
@@ -164,17 +172,20 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
     paint();
   }, [paint, h, bufW, version]);
 
+  const toggleMeasure = React.useCallback(() => {
+    setMeasureOn((v) => !v);
+    measureRef.current = null;
+    snapRef.current = null;
+    setHover(null);
+  }, []);
   // Keyboard (only while the pointer is over this sheet): M = measure tool on/off, Ctrl+0 = reset zoom
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!overRef.current) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if ((e.key === "m" || e.key === "M") && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        setMeasureOn((v) => !v);
-        measureRef.current = null;
-        setHover(null);
-        requestAnimationFrame(paint);
+      if (e.code === "KeyM" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        toggleMeasure();
       } else if (e.key === "0" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         resetZoom();
@@ -182,7 +193,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paint, resetZoom]);
+  }, [toggleMeasure, resetZoom]);
 
   // Esc while drawing a selection box cancels the box
   React.useEffect(() => {
@@ -264,22 +275,60 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
     return null;
   };
 
-  /** Point for the measure tool: snaps to the nearest part-box corner / edge middle within ~10 screen px. */
-  const snapPt = (m: Pt): Pt => {
-    const tol = 10 / (cssW / stockW);
-    let best: Pt = m;
-    let bd = tol;
+  /** Point for the measure tool: a corner, edge middle or centre within ~10 screen px, else the nearest point on an edge. */
+  const snapPt = (m: Pt): { at: Pt; hit: boolean } => {
+    const tol = 10 / (cssW / viewW);
+    let point: Pt | null = null;
+    let edge: Pt | null = null;
+    let pd = tol;
+    let ed = tol;
+    const tryPoint = (x: number, y: number) => {
+      const d = Math.hypot(x - m[0], y - m[1]);
+      if (d < pd) { pd = d; point = [x, y]; }
+    };
+    const W = sheet.W ?? S.W;
+    const H = sheet.H ?? S.H;
+    for (const x of [0, W]) for (const y of [0, H]) tryPoint(x, y);
     for (const it of sheet.items) {
-      const b = bbox(sides(it).o);
-      const xs = [b[0], (b[0] + b[2]) / 2, b[2]];
-      const ys = [b[1], (b[1] + b[3]) / 2, b[3]];
-      for (const x of xs) for (const y of ys) {
-        const d = Math.hypot(x - m[0], y - m[1]);
-        if (d < bd) { bd = d; best = [x, y]; }
+      const sd = sides(it);
+      const b = bbox(sd.o);
+      if (m[0] < b[0] - tol || m[0] > b[2] + tol || m[1] < b[1] - tol || m[1] > b[3] + tol) continue;
+      tryPoint((b[0] + b[2]) / 2, (b[1] + b[3]) / 2);
+      for (const hole of sd.h) {
+        const hb = bbox([hole]);
+        tryPoint((hb[0] + hb[2]) / 2, (hb[1] + hb[3]) / 2);
       }
+      for (const ring of [...sd.o, ...sd.h])
+        for (let i = 0; i < ring.length; i++) {
+          const p = ring[i];
+          const q = ring[(i + 1) % ring.length];
+          tryPoint(p[0], p[1]);
+          tryPoint((p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+          const ux = q[0] - p[0];
+          const uy = q[1] - p[1];
+          const t = Math.max(0, Math.min(1, ((m[0] - p[0]) * ux + (m[1] - p[1]) * uy) / (ux * ux + uy * uy || 1)));
+          const x = p[0] + t * ux;
+          const y = p[1] + t * uy;
+          const d = Math.hypot(x - m[0], y - m[1]);
+          if (d < ed) { ed = d; edge = [x, y]; }
+        }
     }
-    return best;
+    const best = (point ?? edge) as Pt | null;
+    return { at: best ?? m, hit: !!best };
   };
+
+  /** The measured point under the pointer; Shift keeps the line horizontal or vertical. */
+  const measurePt = (e: React.PointerEvent): Pt => {
+    const s = snapPt(mm(e));
+    snapRef.current = s.hit ? s.at : null;
+    const a = measureRef.current && !measureRef.current.done ? measureRef.current.a : null;
+    if (!a || !e.shiftKey) return s.at;
+    return Math.abs(s.at[0] - a[0]) > Math.abs(s.at[1] - a[1]) ? [s.at[0], a[1]] : [a[0], s.at[1]];
+  };
+
+  React.useEffect(() => {
+    paint();
+  }, [measureOn, paint]);
 
   const endGesture = (e: React.PointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
     const gs = gesture.current;
@@ -329,7 +378,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
         width={bufW}
         height={h}
         data-sheet-index={index}
-        className="block max-w-none select-none rounded border border-border bg-card"
+        className="mx-auto block max-w-none select-none rounded border border-border bg-card"
         style={{
           width: cssW,
           height: cssH,
@@ -359,7 +408,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
             return;
           }
           if (measureOn && e.button === 0) {
-            const m = snapPt(mm(e));
+            const m = measurePt(e);
             const cur = measureRef.current;
             measureRef.current = !cur || cur.done ? { a: m, b: m, done: false } : { a: cur.a, b: m, done: true };
             paint();
@@ -372,8 +421,8 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           const it = partAt(m);
           const cur = multiRef.current && multiRef.current.sh === sheet ? multiRef.current : null;
           if (it) {
-            if (e.shiftKey) {
-              // Shift+click adds / removes one part without moving anything
+            if (e.shiftKey || e.ctrlKey || e.metaKey) {
+              // Ctrl / Shift+click adds / removes one part without moving anything
               const items = cur ? (cur.items.includes(it) ? cur.items.filter((x) => x !== it) : [...cur.items, it]) : [it];
               multiRef.current = items.length ? { sh: sheet, idx: index, items } : null;
               onChange();
@@ -384,7 +433,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
             startGroupDrag(ms, S, m);
             gesture.current = { kind: "move", sx: e.clientX, sy: e.clientY };
           } else {
-            gesture.current = { kind: "box", start: m, add: e.shiftKey, sx: e.clientX, sy: e.clientY };
+            gesture.current = { kind: "box", start: m, add: e.shiftKey || e.ctrlKey || e.metaKey, sx: e.clientX, sy: e.clientY };
             boxRef.current = { x0: m[0], y0: m[1], x1: m[0], y1: m[1], cross: false };
           }
           e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -403,7 +452,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           onChange();
         }}
         onDoubleClick={(e) => {
-          if (measureOn) return;
+          if (measureOn || e.ctrlKey || e.metaKey || e.shiftKey) return;
           const cv = ref.current;
           const c = cv?.getContext("2d");
           if (!cv || !c) return;
@@ -432,12 +481,12 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
         onPointerEnter={() => { overRef.current = true; }}
         onPointerLeave={() => { overRef.current = false; setHover(null); }}
         onPointerMove={(e) => {
+          if (pointerRef) pointerRef.current = { sheet, at: mm(e) };
           if (measureOn) {
+            const m = measurePt(e);
             const cur = measureRef.current;
-            if (cur && !cur.done) {
-              measureRef.current = { a: cur.a, b: snapPt(mm(e)), done: false };
-              paint();
-            }
+            if (cur && !cur.done) measureRef.current = { a: cur.a, b: m, done: false };
+            paint();
             return;
           }
           if (!gesture.current && !selRef.current && !multiRef.current?.carry) {
@@ -530,9 +579,16 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
         }}
       />
     </div>
-    <div className="sticky bottom-0 z-10 flex h-5 items-center gap-3 bg-card/90 px-1 text-[11px] tabular-nums text-muted-foreground">
+    <div className="sticky bottom-0 z-10 flex h-7 items-center gap-3 bg-card/90 px-1 text-[11px] tabular-nums text-muted-foreground">
+      <button
+        type="button" onClick={toggleMeasure} aria-pressed={measureOn}
+        className={`flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 ${measureOn ? "border-primary bg-primary text-primary-foreground" : "border-input bg-card text-foreground hover:bg-muted"}`}
+        title="Measure between two points (M)"
+      >
+        <Ruler className="h-3.5 w-3.5" /> Measure
+      </button>
       {measureOn ? (
-        <span>Measure (M to exit): click a start point, then an end point. Esc clears.</span>
+        <span>Click a start point, then an end point. It snaps to corners, centres and edges; Shift = straight line; Esc clears.</span>
       ) : hover ? (
         <>
           <span className="font-semibold text-foreground">#{hover.sn}</span>
@@ -543,7 +599,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           <span>area {Math.round(hover.area).toLocaleString()} mm²</span>
         </>
       ) : (
-        <span className="opacity-60">Hover a part to see its size · Alt+scroll zoom · M measure</span>
+        <span className="opacity-60">Hover a part to see its size · Alt+scroll zoom · Ctrl+click adds to selection</span>
       )}
     </div>
     </div>
