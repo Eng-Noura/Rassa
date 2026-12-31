@@ -178,3 +178,19 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .mascot-float, .mascot-shadow { animation: none; }
 }
+
+/* pointing at him (or reaching him with the keyboard): he grows a little and waves */
+.assistant-body { transition: transform 0.2s ease-out; transform-origin: bottom center; }
+.assistant-robot .pose-rest, .assistant-robot .pose-hover { transition: opacity 0.15s; }
+.assistant-robot .pose-hover { opacity: 0; }
+.assistant-robot:focus-visible .assistant-body { transform: scale(1.2); }
+.assistant-robot:focus-visible .pose-rest { opacity: 0; }
+.assistant-robot:focus-visible .pose-hover { opacity: 1; }
+@media (hover: hover) {
+  .assistant-robot:hover .assistant-body { transform: scale(1.2); }
+  .assistant-robot:hover .pose-rest { opacity: 0; }
+  .assistant-robot:hover .pose-hover { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-body, .assistant-robot .pose-rest, .assistant-robot .pose-hover { transition: none; }
+}
