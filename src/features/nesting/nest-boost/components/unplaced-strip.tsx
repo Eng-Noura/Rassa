@@ -16,8 +16,10 @@ export const EMPTY_UNFILTER: UnFilter = { q: "", mat: "", th: "", part: "", foll
  * horizontally scrollable, with a search box, part / material / thickness filters and sorting. Press a card and drag it onto the sheet.
  */
 export function UnplacedStrip({
-  items, running, onHold, filter, onFilter, activeSheet,
+  items, running, onHold, filter, onFilter, activeSheet, vertical,
 }: {
+  /** Side panel of the manual workspace: cards stacked, scrolling down. */
+  vertical?: boolean;
   items: { g: Group; n: number }[];
   running: boolean;
   onHold: (g: Group, e: React.PointerEvent) => void;
@@ -59,7 +61,7 @@ export function UnplacedStrip({
   const selCls = "h-7 max-w-[11rem] rounded-md border border-input bg-card px-1 text-xs text-foreground disabled:opacity-60";
 
   return (
-    <div className="mb-2 shrink-0 overflow-hidden rounded-lg border border-border bg-card">
+    <div className={`overflow-hidden rounded-lg border border-border bg-card ${vertical ? "flex w-60 shrink-0 flex-col" : "mb-2 shrink-0"}`}>
       <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-2 py-1.5 text-xs">
         <span className="font-semibold">Parts not nested yet</span>
         <span className="tabular-nums text-muted-foreground">
@@ -136,7 +138,7 @@ export function UnplacedStrip({
         </button>
         <span className="ml-auto text-muted-foreground">Press a part, drag it onto the sheet and release (or click, then click on the sheet)</span>
       </div>
-      <div className="flex gap-0 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable]">
+      <div className={vertical ? "grid min-h-0 flex-1 grid-cols-2 content-start overflow-y-auto" : "flex gap-0 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable]"}>
         {list.length === 0 && (
           <div className="p-3 text-xs text-muted-foreground">
             {filtersOn ? "No part matches the filters." : "Nothing left to place."}
@@ -150,7 +152,7 @@ export function UnplacedStrip({
             onPointerDown={(e) => onHold(g, e)}
             title={`Part #${snText(g)} ${g.name} — ${g.material || "no material"} • ${g.th ? `${g.th} mm` : "thickness ?"} — ${n} of ${g.qty} left to nest`}
             style={{ touchAction: "none" }}
-            className="flex w-[128px] shrink-0 cursor-grab select-none flex-col items-stretch gap-0.5 border-r border-border px-2 pb-1.5 pt-1 text-left hover:bg-primary/10 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-60"
+            className={`${vertical ? "min-w-0 border-b" : "w-[128px] shrink-0"} flex cursor-grab select-none flex-col items-stretch gap-0.5 border-r border-border px-2 pb-1.5 pt-1 text-left hover:bg-primary/10 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-60`}
           >
             <span className="truncate text-xs font-semibold">#{snText(g)} {g.name}</span>
             <span className="truncate text-[10px] font-medium text-primary/80">

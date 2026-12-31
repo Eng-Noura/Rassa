@@ -190,6 +190,13 @@ export function resizeSheet(sh: Sheet, S: Settings, w: number, h: number): { w: 
   return { w: W, h: H };
 }
 
+/** Manual workspace: any sheet size, also larger than the stock, but never smaller than its parts need. */
+export function setSheetSize(sh: Sheet, S: Settings, w: number, h: number) {
+  const min = minSheetSize(sh, S);
+  sh.W = sh.stockW = Math.max(min.w, Math.round(w));
+  sh.H = sh.stockH = Math.max(min.h, Math.round(h));
+}
+
 export type FitDirection = "width" | "height" | "both";
 
 /**
@@ -2608,6 +2615,10 @@ function gridBad(S: Settings, sh: Sheet, it: Item, x: number, y: number, oth: Ot
 }
 
 export interface Sel {
+  /** Manual workspace: move freely (red where invalid) instead of stopping at edges and parts. */
+  free?: boolean;
+  /** Mouse rotation in progress: centre, pointer angle and part angle when it started. */
+  spin?: { c: Pt; a0?: number; r0: number };
   sh: Sheet;
   origSh: Sheet;
   idx: number;
@@ -2780,6 +2791,13 @@ function stopAtEdges(move: number, lo: number, hi: number, size: number, mg: num
 
 export function moveTo(sel: Sel, S0: Settings, tx: number, ty: number) {
   const S = effS(sel.sh, S0);
+  if (sel.free && !inGhost(sel)) {
+    // manual workspace: the part follows the pointer anywhere; an invalid spot only turns it red
+    sel.it.x = snapV(S, tx);
+    sel.it.y = snapV(S, ty);
+    sel.bad = isBad(sel, S);
+    return;
+  }
   if (!inGhost(sel)) {
     // the pointer may leave the sheet; the part does not
     const b = bbox(sides(sel.it).o);
@@ -2834,7 +2852,7 @@ export function transfer(sel: Sel, S0: Settings, sh: Sheet, idx: number, m: Pt):
   it.x = snapV(S, m[0] - sel.off[0]);
   it.y = snapV(S, m[1] - sel.off[1]);
   const bad = isBad(sel, S);
-  if (bad && !sel.bad) {
+  if (bad && !sel.bad && !sel.free) {
     sel.sh = sv.sh;
     sel.idx = sv.idx;
     sel.oth = sv.oth;
@@ -2859,6 +2877,18 @@ export function rotate(sel: Sel, S0: Settings, d: number) {
   it.y = snapV(S, it.y + (b[1] + b[3] - c[1] - c[3]) / 2);
   // Rotation is never blocked: if there's no room the part turns anyway and is
   // flagged invalid (drawn red) until it is moved to a free spot.
+  sel.bad = isBad(sel, S);
+  sel.off = [sel.pm[0] - it.x, sel.pm[1] - it.y];
+}
+
+/** Turns the held part to `deg` around the fixed point `c` (no drift while the mouse spins it). */
+export function spinTo(sel: Sel, S0: Settings, deg: number, c: Pt) {
+  const S = effS(sel.sh, S0);
+  const it = sel.it;
+  it.rot = normAngle(deg);
+  const b = bbox(sides(it).o);
+  it.x = snapV(S, it.x + c[0] - (b[0] + b[2]) / 2);
+  it.y = snapV(S, it.y + c[1] - (b[1] + b[3]) / 2);
   sel.bad = isBad(sel, S);
   sel.off = [sel.pm[0] - it.x, sel.pm[1] - it.y];
 }
@@ -3227,7 +3257,7 @@ export interface DrawExtras {
   snap?: Pt | null;
 }
 
-export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settings, selItem: Item | null, selBad = false, extra?: DrawExtras) {
+export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settings, selItem: Item | null, selBad = false, extra?: DrawExtras, pad = 0, okGreen = false) {
   const c = cv.getContext("2d") as CanvasRenderingContext2D;
   /** Device-pixel ratio: line widths / dashes / text are authored in CSS px and scaled by this so hi-DPI + zoomed canvases stay crisp. */
   const u = extra?.dpr ?? 1;
@@ -3236,15 +3266,22 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
   const H = sh.H ?? S.H;
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.clearRect(0, 0, cv.width, cv.height);
-  c.setTransform(k, 0, 0, -k, 0, cv.height);
+  c.setTransform(k, 0, 0, -k, pad * k, cv.height - pad * k);
   c.lineWidth = u / k;
+  if (pad) {
+    // the sheet on its pasteboard
+    c.fillStyle = "#fff";
+    c.fillRect(0, 0, W, H);
+    c.strokeStyle = "#334155";
+    c.strokeRect(0, 0, W, H);
+  }
   c.strokeStyle = "#94a3b8";
   c.setLineDash([6 * u / k, 4 * u / k]);
   const dmg = mgOf(sh, S);
   c.strokeRect(dmg, dmg, W - 2 * dmg, H - 2 * dmg);
   c.setLineDash([]);
   for (const it of sh.items) {
-    c.fillStyle = selBad && selItem === it ? "#ef4444" : partColor(it.g);
+    c.fillStyle = selItem === it && (selBad || okGreen) ? (selBad ? "#ef4444" : "#22c55e") : partColor(it.g);
     const P = path(it.g, it.rot, it.x, it.y);
     c.fill(P, "evenodd");
     c.globalAlpha = selItem === it ? 0.75 : 1;
@@ -3291,8 +3328,8 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
     const m = Math.min(b[2] - b[0], b[3] - b[1]) * k;
     if (m < 16 * u) continue;
     c.font = `bold ${Math.max(9 * u, Math.min(16 * u, m / 3))}px system-ui, Arial, sans-serif`;
-    const x = ((b[0] + b[2]) / 2) * k;
-    const y = cv.height - ((b[1] + b[3]) / 2) * k;
+    const x = ((b[0] + b[2]) / 2 + pad) * k;
+    const y = cv.height - ((b[1] + b[3]) / 2 + pad) * k;
     const t = `#${snText(it.g)}`;
     c.lineWidth = 3 * u;
     c.strokeStyle = "#fff";
@@ -3302,7 +3339,7 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
   }
   const ms = extra?.measure;
   if (ms) {
-    const ax = ms.a[0] * k, ay = cv.height - ms.a[1] * k, bx1 = ms.b[0] * k, by1 = cv.height - ms.b[1] * k;
+    const ax = (ms.a[0] + pad) * k, ay = cv.height - (ms.a[1] + pad) * k, bx1 = (ms.b[0] + pad) * k, by1 = cv.height - (ms.b[1] + pad) * k;
     c.strokeStyle = "#7c3aed";
     c.fillStyle = "#7c3aed";
     c.lineWidth = 1.5 * u;
@@ -3332,7 +3369,7 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
     c.fillText(label, lx + w / 2, ly + 9.5 * u);
   }
   if (extra?.snap) {
-    const sx = extra.snap[0] * k, sy = cv.height - extra.snap[1] * k;
+    const sx = (extra.snap[0] + pad) * k, sy = cv.height - (extra.snap[1] + pad) * k;
     c.strokeStyle = "#7c3aed";
     c.lineWidth = 2 * u;
     c.strokeRect(sx - 5 * u, sy - 5 * u, 10 * u, 10 * u);
@@ -3342,8 +3379,8 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
     const label = `${Math.round(an.deg * 10) / 10}°`;
     c.font = `bold ${13 * u}px system-ui, Arial, sans-serif`;
     const w = c.measureText(label).width + 14 * u;
-    const bx0 = Math.max(2 * u, Math.min(cv.width - w - 2 * u, an.x * k - w / 2));
-    const by0 = Math.max(2 * u, cv.height - an.y * k - 26 * u);
+    const bx0 = Math.max(2 * u, Math.min(cv.width - w - 2 * u, (an.x + pad) * k - w / 2));
+    const by0 = Math.max(2 * u, cv.height - (an.y + pad) * k - 26 * u);
     c.fillStyle = an.snap ? "#16a34a" : "rgba(15,23,42,0.85)";
     c.beginPath();
     if (typeof c.roundRect === "function") c.roundRect(bx0, by0, w, 20 * u, 10 * u);

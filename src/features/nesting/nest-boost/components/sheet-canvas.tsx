@@ -13,7 +13,7 @@ moveTo,rotateGroupSnap,
 rotateSnap,bbox,
 sides,
 isDetent,path,startGroupDrag,transferGroup,
-startPick,transfer,
+startPick,transfer,spinTo,
 snText,type Group,
 type Item,type MultiSel,type Pt,
 type Sel,type Settings,
@@ -46,7 +46,8 @@ export interface SheetCanvasProps {
 
 export type Gesture =
   | { kind: "box"; start: Pt; add: boolean; sx: number; sy: number }
-  | { kind: "move"; sx: number; sy: number };
+  | { kind: "move"; sx: number; sy: number }
+  | { kind: "press"; it: Item; at: Pt; sx: number; sy: number };
 
 /** Angle readout for the part (or carried block) being held on this sheet, or null. */
 export function angleBadge(sheet: Sheet, sel: Sel | null, ms: MultiSel | null): { deg: number; x: number; y: number; snap: boolean } | null {
@@ -90,8 +91,12 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
   const [zoom, setZoomState] = React.useState(1);
   const zoomRef = React.useRef(1);
   // the drawing is the sheet at its current cut size (not the stock it came from), so a small cut isn't lost in a corner
-  const viewW = sheet.W ?? sheet.stockW ?? S.W;
-  const viewH = sheet.H ?? sheet.stockH ?? S.H;
+  const sheetW = sheet.W ?? sheet.stockW ?? S.W;
+  const sheetH = sheet.H ?? sheet.stockH ?? S.H;
+  // full screen = manual workspace: free space around the sheet, parts move anywhere
+  const pad = fullscreen ? Math.round(Math.max(sheetW, sheetH) * 0.1) : 0;
+  const viewW = sheetW + 2 * pad;
+  const viewH = sheetH + 2 * pad;
   // tall narrow sheets are limited by height instead of filling the whole width
   const maxH = typeof window !== "undefined" ? Math.max(420, window.innerHeight * 0.7) : 600;
   const baseW = Math.min(width, Math.max(240, (maxH * viewW) / viewH));
@@ -164,8 +169,8 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
       dpr: ratio,
       measure: measureRef.current,
       snap: snapRef.current,
-    });
-  }, [sheet, k, S, selRef, multiRef, ratio]);
+    }, pad, !!selRef.current?.free);
+  }, [sheet, k, S, selRef, multiRef, ratio, pad]);
 
   // layout effect: the resized back-buffer is repainted before the browser shows it (no blank flash while zooming)
   React.useLayoutEffect(() => {
@@ -259,7 +264,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
     const r = cv.getBoundingClientRect();
     const px = ((e.clientX - r.left) * cv.width) / r.width;
     const py = ((e.clientY - r.top) * cv.height) / r.height;
-    return [px / k, (cv.height - py) / k];
+    return [px / k - pad, (cv.height - py) / k - pad];
   };
 
   /** Top-most part under the point (mm), or null. */
@@ -267,10 +272,10 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
     const cv = ref.current;
     const c = cv?.getContext("2d");
     if (!cv || !c) return null;
-    c.setTransform(k, 0, 0, -k, 0, cv.height);
+    c.setTransform(k, 0, 0, -k, pad * k, cv.height - pad * k);
     for (let j = sheet.items.length - 1; j >= 0; j--) {
       const it = sheet.items[j];
-      if (c.isPointInPath(path(it.g, it.rot, it.x, it.y), m[0] * k, cv.height - m[1] * k, "evenodd")) return it;
+      if (c.isPointInPath(path(it.g, it.rot, it.x, it.y), (m[0] + pad) * k, cv.height - (m[1] + pad) * k, "evenodd")) return it;
     }
     return null;
   };
@@ -335,6 +340,10 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
     if (!gs) return false;
     gesture.current = null;
     ref.current?.releasePointerCapture?.(e.pointerId);
+    if (gs.kind === "press") {
+      onChange();
+      return true;
+    }
     if (gs.kind === "move") {
       const ms = multiRef.current;
       if (ms) {
@@ -429,6 +438,13 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
               return;
             }
             if (!cur || !cur.items.includes(it)) multiRef.current = { sh: sheet, idx: index, items: [it] };
+            if (fullscreen && (multiRef.current as MultiSel).items.length === 1) {
+              // one part: a click selects it, a drag takes it freely
+              gesture.current = { kind: "press", it, at: m, sx: e.clientX, sy: e.clientY };
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              onChange();
+              return;
+            }
             const ms = multiRef.current as MultiSel;
             startGroupDrag(ms, S, m);
             gesture.current = { kind: "move", sx: e.clientX, sy: e.clientY };
@@ -444,6 +460,15 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
         }}
         onPointerUp={(e) => {
           if (endGesture(e, false)) return;
+          const d = selRef.current;
+          if (fullscreen && d && !d.fresh && !d.spin && dragRef.current && !d.bad) {
+            // released a dragged part on a good spot: place it and keep it selected
+            dragRef.current = false;
+            selRef.current = null;
+            multiRef.current = { sh: d.sh, idx: d.idx, items: [d.it] };
+            onChange();
+            return;
+          }
           // press on a part in the list, keep the button down, release over the sheet = drop it here
           const s = selRef.current;
           if (!dragRef.current || !s || !s.fresh || s.idx !== index || s.bad) return;
@@ -457,10 +482,10 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           const c = cv?.getContext("2d");
           if (!cv || !c) return;
           const m = mm(e);
-          c.setTransform(k, 0, 0, -k, 0, cv.height);
+          c.setTransform(k, 0, 0, -k, pad * k, cv.height - pad * k);
           for (let j = sheet.items.length - 1; j >= 0; j--) {
             const it = sheet.items[j];
-            if (c.isPointInPath(path(it.g, it.rot, it.x, it.y), m[0] * k, cv.height - m[1] * k, "evenodd")) {
+            if (c.isPointInPath(path(it.g, it.rot, it.x, it.y), (m[0] + pad) * k, cv.height - (m[1] + pad) * k, "evenodd")) {
               const ms = multiRef.current;
               if (ms && ms.sh === sheet && ms.items.length > 1 && ms.items.includes(it)) {
                 // double-click on a selected part with several selected: pick up ALL of them together
@@ -503,7 +528,14 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
               }
             }
           } else setHover(null);
-          const gs = gesture.current;
+          let gs = gesture.current;
+          if (gs?.kind === "press") {
+            if (Math.hypot(e.clientX - gs.sx, e.clientY - gs.sy) < 4) return;
+            multiRef.current = null;
+            selRef.current = { ...startPick(sheet, index, gs.it, gs.at), free: true };
+            dragRef.current = true;
+            gesture.current = gs = null;
+          }
           if (gs) {
             const m = mm(e);
             if (gs.kind === "box") {
@@ -543,9 +575,20 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           const s = selRef.current;
           if (!s) return;
           const m = mm(e);
-          if (s.idx !== index && !transfer(s, S, sheet, index, m)) return;
-          s.pm = m;
-          moveTo(s, S, m[0] - s.off[0], m[1] - s.off[1]);
+          s.free = !!fullscreen;
+          if (s.spin) {
+            const a = (Math.atan2(m[1] - s.spin.c[1], m[0] - s.spin.c[0]) * 180) / Math.PI;
+            s.spin.a0 ??= a;
+            let deg = Math.round(s.spin.r0 + a - s.spin.a0);
+            const near = Math.round(deg / 45) * 45;
+            if (Math.abs(deg - near) <= 3) deg = near;
+            s.pm = m;
+            spinTo(s, S, deg, s.spin.c);
+          } else {
+            if (s.idx !== index && !transfer(s, S, sheet, index, m)) return;
+            s.pm = m;
+            moveTo(s, S, m[0] - s.off[0], m[1] - s.off[1]);
+          }
           // redraw at most once per frame so dragging stays smooth
           if (!raf.current) {
             raf.current = requestAnimationFrame(() => {
@@ -567,6 +610,12 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           }
           const s = selRef.current;
           if (!s) return;
+          if (s.spin) {
+            s.spin = undefined; // the click ends the rotation; a red part stays in hand
+            if (!s.bad) selRef.current = null;
+            onChange();
+            return;
+          }
           if (s.bad) return; // red = overlapping: move to a free spot (or Esc) first
           // a part still floating outside every sheet drops in only if there is room at the click
           if (inGhost(s) && !transfer(s, S, sheet, index, mm(e))) return;

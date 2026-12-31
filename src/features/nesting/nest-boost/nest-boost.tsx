@@ -53,6 +53,7 @@ nudgeGroup,
 rotateGroup,separateGroup,placedCounts,
 problemMessages,
 resizeSheet,
+setSheetSize,startPick,spinTo,bbox,
 rotate,
 regap,runOptimize,
 canContinueOn,
@@ -75,6 +76,7 @@ import { selectCls, Field } from "./components/field";
 import { SheetSourcesPanel } from "./components/sheet-sources-panel";
 import { PartThumb } from "./components/part-thumbs";
 import { UnFilter, EMPTY_UNFILTER, UnplacedStrip } from "./components/unplaced-strip";
+import { WorkspaceTools } from "./components/workspace-tools";
 import { GhostPart } from "./components/ghost-part";
 import { SheetCanvas } from "./components/sheet-canvas";
 import { SheetJump, FsAddSheet } from "./components/fullscreen-controls";
@@ -1235,6 +1237,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         e.preventDefault();
         moveTo(sel, resS, sel.it.x + m[0], sel.it.y + m[1]);
         bump();
+      } else if (e.code === "KeyT" && !e.ctrlKey && !e.metaKey && sel.free) {
+        const b = bbox(sides(sel.it).o);
+        sel.spin = { c: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], r0: sel.it.rot };
       } else if (e.code === "KeyR" && !e.ctrlKey && !e.metaKey) {
         rotate(sel, resS, 90);
         bump();
@@ -1243,6 +1248,29 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [resS, bump, removeHeld, removeSelected, rotateSelection]);
+
+  /** The one part the workspace tools act on: in hand, or the single selected one (picked up here). */
+  const takeOne = () => {
+    if (selRef.current) return selRef.current;
+    const ms = multiRef.current;
+    if (!ms || ms.items.length !== 1 || ms.drag) return null;
+    const s = { ...startPick(ms.sh, ms.idx, ms.items[0], [0, 0]), free: true };
+    multiRef.current = null;
+    selRef.current = s;
+    return s;
+  };
+  const turnOne = (deg: number | "mouse") => {
+    const s = takeOne();
+    if (!s || !resS) return;
+    const b = bbox(sides(s.it).o);
+    const c: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+    if (deg === "mouse") s.spin = { c, r0: s.it.rot };
+    else {
+      spinTo(s, resS, deg, c);
+      if (!s.bad) selRef.current = null;
+    }
+    bump();
+  };
 
   const problems = result && resS ? problemMessages(result, resS) : [];
   const placed = placedCounts(result); // pieces of each part already on a sheet (recomputed on every render/bump)
@@ -2036,23 +2064,49 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                       <Button
                         variant="ghost" size="sm" className={fs === i ? "h-7" : "ml-auto h-7"}
                         title={fs === i ? "Back to the page (Esc)" : "Fill the whole window with this sheet"}
-                        onClick={() => setFsIdx(fs === i ? null : i)}
+                        onClick={() => {
+                          // never leave a part hanging in an invalid spot
+                          if (selRef.current) { cancelPick(selRef.current); selRef.current = null; bump(); }
+                          setFsIdx(fs === i ? null : i);
+                        }}
                       >
-                        {fs === i ? <Minimize2 /> : <Maximize2 />} {fs === i ? "Exit full screen" : "Full screen"}
+                        {fs === i ? <Minimize2 /> : <Maximize2 />} {fs === i ? "Exit manual nest" : "Manual nest"}
                       </Button>
                     </div>
-                    {fs === i && <div className="mb-2 shrink-0">{actionBar}</div>}
-                    {fs === i && stillToPlace.length > 0 && (
-                      <UnplacedStrip
-                        items={stillToPlace} running={running} onHold={holdFromList} filter={unF} onFilter={setUnF}
-                        activeSheet={{ material: sh.material || "", th: sh.th || 0 }}
+                    {fs === i && (
+                      <p className="mb-2 shrink-0 text-xs text-muted-foreground">
+                        Drag a part anywhere: green = it can be placed, red = outside the sheet or too close. Rotate with mouse (T), click to finish, Esc cancels.
+                      </p>
+                    )}
+                    <div className={fs === i ? "flex min-h-0 flex-1 gap-2" : undefined}>
+                    {fs === i && (
+                      <WorkspaceTools
+                        held={!!held} selected={multiCount} running={running}
+                        angle={selRef.current?.it.rot ?? multiRef.current?.items[0]?.rot ?? 0}
+                        canUndo={hist.undo} canRedo={hist.redo} canPaste={!!clipCount}
+                        arr={arr} setArr={setArr}
+                        width={Math.round(sh.W ?? sh.stockW ?? resS.W)} height={Math.round(sh.H ?? sh.stockH ?? resS.H)}
+                        onSize={(w, h) => { setSheetSize(sh, resS, w, h); bump(); }}
+                        onSpin={() => turnOne("mouse")} onAngle={turnOne}
+                        onRotate90={() => { if (selRef.current) { rotate(selRef.current, resS, 90); bump(); } else rotateSelection(90); }}
+                        onCopy={copySelected} onPaste={() => pasteCopied(false)}
+                        onRemove={() => (selRef.current ? removeHeld() : removeSelected())}
+                        onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")}
+                        onArray={() => addCopies("array")} onFill={() => addCopies("fill")}
                       />
                     )}
                     <div
                       ref={fs === i ? fsBoxRef : undefined}
-                      className={fs === i ? "min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]" : undefined}
+                      className={fs === i ? "min-h-0 min-w-0 flex-1 overflow-auto rounded-lg bg-muted/60 [scrollbar-gutter:stable]" : undefined}
                     >
                       <SheetCanvas sheet={sh} index={i} S={resS} width={fs === i ? fsWidth : width} selRef={selRef} version={version} heldIdx={held ? held.idx : null} dragRef={dragRef} multiRef={multiRef} selectMode={selectMode} fullscreen={fs === i} lotOf={lotOfPart} pointerRef={pointerRef} onChange={bump} />
+                    </div>
+                    {fs === i && (
+                      <UnplacedStrip
+                        vertical items={stillToPlace} running={running} onHold={holdFromList} filter={unF} onFilter={setUnF}
+                        activeSheet={{ material: sh.material || "", th: sh.th || 0 }}
+                      />
+                    )}
                     </div>
                   </div>
                 );
