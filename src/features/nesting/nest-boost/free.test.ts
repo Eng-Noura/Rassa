@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { bbox, canDrop, followPointer, rotate, isParked, makeSettings, minSheetSize, moveGroup, moveTo, newSheet, removeParked, setCellCanvasFactory, sides, startGroupDrag, startPick, type Group, type Item, type MultiSel, type Pt } from "./engine";
+import { bbox, canDrop, sheetStats, followPointer, rotate, isParked, makeSettings, minSheetSize, moveGroup, moveTo, newSheet, removeParked, setCellCanvasFactory, sides, startGroupDrag, startPick, type Group, type Item, type MultiSel, type Pt } from "./engine";
 import { fakeCanvasFactory } from "./fake-canvas";
 
 beforeAll(() => setCellCanvasFactory(fakeCanvasFactory));
@@ -91,5 +91,13 @@ describe("turning a held part", () => {
     const bb = bbox(sides(a).o);
     expect(Math.abs((bb[0] + bb[2]) / 2 - 500)).toBeLessThanOrEqual(5);
     expect(Math.abs((bb[1] + bb[3]) / 2 - 250)).toBeLessThanOrEqual(5);
+  });
+});
+
+describe("sheet statistics", () => {
+  it("leave out the parts parked beside the sheet", () => {
+    const sh = newSheet(10, "S235");
+    sh.items.push({ g, rot: 0, x: 100, y: 100 }, { g, rot: 0, x: 100, y: -200 });
+    expect(sheetStats(sh, S)).toMatchObject({ parts: 1, utilization: 1 });
   });
 });

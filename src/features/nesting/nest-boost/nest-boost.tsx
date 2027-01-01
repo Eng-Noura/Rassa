@@ -53,7 +53,7 @@ nudgeGroup,
 rotateGroup,separateGroup,placedCounts,
 problemMessages,
 resizeSheet,
-setSheetSize,removeParked,isParked,canDrop,followPointer,startPick,spinTo,bbox,
+type Item,setSheetSize,removeParked,isParked,canDrop,followPointer,startPick,spinTo,bbox,
 rotate,
 regap,runOptimize,
 canContinueOn,
@@ -217,6 +217,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const [clipCount, setClipCount] = React.useState(0);
   const [arr, setArr] = React.useState({ cols: 2, rows: 1 });
   const runRef = React.useRef(0);
+  /** Array being tried in the manual nest: its copies are on the sheet but not yet kept. */
+  const previewRef = React.useRef<{ sh: Sheet; source: Item[]; added: Item[] } | null>(null);
+  const [arrayNote, setArrayNote] = React.useState<string | null>(null);
   const chargingRef = React.useRef(false);
   const stopRef = React.useRef(false);
   const boxRef = React.useRef<HTMLDivElement>(null);
@@ -248,7 +251,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     setCarryBad(!!multiRef.current?.drag?.bad);
     if (r?.manual && !selRef.current) syncUnplaced(r, groupsRef.current);
     // remember the nest as an undo step once it is idle again (nothing in hand, no group mid-drag)
-    if (r && !selRef.current && !multiRef.current?.drag && !multiRef.current?.carry) record(histRef.current, r);
+    if (r && !selRef.current && !previewRef.current && !multiRef.current?.drag && !multiRef.current?.carry) record(histRef.current, r);
     setHist((p) => {
       const h = histRef.current;
       const u = canUndo(h);
@@ -943,8 +946,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
   // leaving the manual nest: parts left beside a sheet go back to the list of parts not nested yet
   React.useEffect(() => {
-    if (fs !== null || !result || !resS || !removeParked(result, resS)) return;
-    result.manual = true;
+    const r = resultRef.current;
+    if (fs !== null || !r || !resS || !removeParked(r, resS)) return;
+    r.manual = true;
     histRef.current = resetHistory(null); // undo must not bring back parts that are off the sheet
     bump();
   }, [fs, result, resS, bump]);
@@ -989,12 +993,19 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     kind: "2D",
     workspaceId,
     active,
-    capture: () =>
+    capture: () => {
+      const p = previewRef.current;
+      const all = p?.sh.items;
+      if (p && all) p.sh.items = all.filter((it) => !p.added.includes(it)); // an array preview is not saved
+      const snap =
       encodeSnapshot({
         cfg, units, groups: groupsRef.current, counters: counters.current, savedSeq: savedSeq.current,
         importedIds: importedIds.current, result: resultRef.current && resS ? withoutParked(resultRef.current, resS) : resultRef.current, resS, savedNests, activeNestId,
         removedIds: (removedSent.current = removedIds.current.length, [...removedIds.current]),
-      }),
+      });
+      if (p && all) p.sh.items = all;
+      return snap;
+    },
     onSaved: () => { removedIds.current.splice(0, removedSent.current); removedSent.current = 0; },
     restore: (data) => {
       removedIds.current = []; // what the server sent is the truth: a removal that never reached it is not carried over
@@ -1113,6 +1124,61 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     },
     [resS, arr, finishAdd],
   );
+
+  const takeBack = () => {
+    const p = previewRef.current;
+    if (p) for (const it of p.added) { const i = p.sh.items.indexOf(it); if (i >= 0) p.sh.items.splice(i, 1); }
+  };
+  /** Redraws the array preview for these numbers; it stops by itself when the pieces or the room run out. */
+  const previewArray = (cols: number, rows: number) => {
+    const r = resultRef.current;
+    const ms = multiRef.current;
+    const old = previewRef.current;
+    const sh = old?.sh ?? ms?.sh;
+    const source = old?.source ?? ms?.items;
+    if (!r || !resS || !sh || !source?.length || selRef.current) return;
+    takeBack();
+    const added = arraySelection(r, groupsRef.current, sh, resS, source, cols, rows);
+    const why = added.stopped === "qty" ? "no pieces left" : added.stopped === "room" ? "no more room" : "";
+    previewRef.current = { sh, source, added: added.items };
+    setArrayNote(`${added.items.length} added${why ? ` — ${why}` : ""}`);
+    if (added.items.length) r.manual = true;
+    setArr({ cols, rows });
+    bump();
+  };
+  const endArray = (keep: boolean) => {
+    const p = previewRef.current;
+    if (!p) return;
+    if (!keep) takeBack();
+    previewRef.current = null;
+    setArrayNote(null);
+    const r = resultRef.current;
+    if (keep && r && p.added.length) multiRef.current = { sh: p.sh, idx: r.sheets.indexOf(p.sh), items: p.added };
+    bump();
+  };
+  const endArrayRef = React.useRef(endArray);
+  React.useEffect(() => { endArrayRef.current = endArray; });
+  const arrayOpen = arrayNote !== null;
+  React.useEffect(() => {
+    if (!arrayOpen) return;
+    // any other button, or a click on the sheet, drops the preview; so does Esc. Enter keeps it.
+    const onDown = (e: PointerEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.button === 0 && !el.closest("[data-array-tools]") && el.closest("button,a,input,select,canvas")) endArrayRef.current(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.key === "Enter") endArrayRef.current(e.key === "Enter");
+      else if ((e.target as HTMLElement | null)?.closest?.("input")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation(); // delete, undo, nudge ... wait until the array is settled
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [arrayOpen]);
 
   const copySelected = React.useCallback(() => {
     const ms = multiRef.current;
@@ -2103,7 +2169,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                         held={!!held} selected={multiCount} running={running}
                         angle={selRef.current?.it.rot ?? multiRef.current?.items[0]?.rot ?? 0}
                         canUndo={hist.undo} canRedo={hist.redo} canPaste={!!clipCount}
-                        arr={arr} setArr={setArr}
+                        arr={arr}
                         width={Math.round(sh.W ?? sh.stockW ?? resS.W)} height={Math.round(sh.H ?? sh.stockH ?? resS.H)}
                         onSize={(w, h) => { setSheetSize(sh, resS, w, h); bump(); }}
                         onSpin={() => turnOne("mouse")} onAngle={turnOne}
@@ -2111,7 +2177,8 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                         onCopy={copySelected} onPaste={() => pasteCopied(false)}
                         onRemove={() => (selRef.current ? removeHeld() : removeSelected())}
                         onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")}
-                        onArray={() => addCopies("array")} onFill={() => addCopies("fill")}
+                        array={arrayNote}
+                        onArray={() => previewArray(arr.cols, arr.rows)} onArrayChange={previewArray} onArrayEnd={endArray} onFill={() => addCopies("fill")}
                       />
                     )}
                     <div

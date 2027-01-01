@@ -3526,14 +3526,15 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
 export function sheetStats(sh: Sheet, S: Settings) {
   let a = 0;
   let mx = 0;
-  for (const it of sh.items) {
+  const placed = sh.items.filter((it) => !isParked(sh, S, it)); // parts waiting beside the sheet don't count
+  for (const it of placed) {
     a += it.g.area;
     mx = Math.max(mx, bbox(sides(it).o)[2]);
   }
   const W = sh.W ?? S.W;
   const H = sh.H ?? S.H;
   return {
-    parts: sh.items.reduce((s, x) => s + (x.g.n || 1), 0),
+    parts: placed.reduce((s, x) => s + (x.g.n || 1), 0),
     usedLength: Math.round(mx + mgOf(sh, S)),
     utilization: (100 * a) / (W * H),
   };
