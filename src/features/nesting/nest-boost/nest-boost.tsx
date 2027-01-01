@@ -53,7 +53,7 @@ nudgeGroup,
 rotateGroup,separateGroup,placedCounts,
 problemMessages,
 resizeSheet,
-setSheetSize,startPick,spinTo,bbox,
+setSheetSize,removeParked,isParked,canDrop,followPointer,startPick,spinTo,bbox,
 rotate,
 regap,runOptimize,
 canContinueOn,
@@ -781,6 +781,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
 
   async function start(only?: { groups: Group[]; c: typeof cfg; base?: OptResult | null; fillExisting?: boolean }) {
     multiRef.current = null;
+    if (only?.base && resS) removeParked(only.base, resS); // parked parts are not part of the nest
     const c = only?.c ?? cfg;
     const S = readSettings(c);
     if (!S) {
@@ -849,6 +850,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   async function strongOptimise() {
     const base = resultRef.current;
     if (running || !base || !resS) return;
+    removeParked(base, resS); // parked parts are not part of the nest
     const my = ++runRef.current;
     stopRef.current = false;
     selRef.current = null;
@@ -931,6 +933,22 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     void start({ groups: [g], c: s.c, base: null });
   }
 
+  /** A copy of the nest without the parts waiting beside the sheets. */
+  function withoutParked(r: OptResult, S: Settings) {
+    if (!r.sheets.some((sh) => sh.items.some((it) => isParked(sh, S, it)))) return r;
+    const copy = cloneResult(r);
+    if (removeParked(copy, S) && copy.manual) syncUnplaced(copy, groupsRef.current);
+    return copy;
+  }
+
+  // leaving the manual nest: parts left beside a sheet go back to the list of parts not nested yet
+  React.useEffect(() => {
+    if (fs !== null || !result || !resS || !removeParked(result, resS)) return;
+    result.manual = true;
+    histRef.current = resetHistory(null); // undo must not bring back parts that are off the sheet
+    bump();
+  }, [fs, result, resS, bump]);
+
   /** Keeps a copy of the current nest (result + settings + parts) so it can be compared with other attempts. */
   function saveNest() {
     if (!result || !resS || running) return;
@@ -941,7 +959,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       savedAt: Date.now(),
       cfg: { ...cfg },
       S: resS,
-      result: cloneResult(result),
+      result: cloneResult(withoutParked(result, resS)),
       groups: groupsRef.current,
     };
     setSavedNests((p) => [...p, snap]);
@@ -974,7 +992,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     capture: () =>
       encodeSnapshot({
         cfg, units, groups: groupsRef.current, counters: counters.current, savedSeq: savedSeq.current,
-        importedIds: importedIds.current, result: resultRef.current, resS, savedNests, activeNestId,
+        importedIds: importedIds.current, result: resultRef.current && resS ? withoutParked(resultRef.current, resS) : resultRef.current, resS, savedNests, activeNestId,
         removedIds: (removedSent.current = removedIds.current.length, [...removedIds.current]),
       }),
     onSaved: () => { removedIds.current.splice(0, removedSent.current); removedSent.current = 0; },
@@ -1242,6 +1260,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
         sel.spin = { c: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], r0: sel.it.rot };
       } else if (e.code === "KeyR" && !e.ctrlKey && !e.metaKey) {
         rotate(sel, resS, 90);
+        followPointer(sel, resS);
         bump();
       }
     };
@@ -1267,7 +1286,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     if (deg === "mouse") s.spin = { c, r0: s.it.rot };
     else {
       spinTo(s, resS, deg, c);
-      if (!s.bad) selRef.current = null;
+      if (canDrop(s, resS)) selRef.current = null;
     }
     bump();
   };
@@ -2075,7 +2094,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                     </div>
                     {fs === i && (
                       <p className="mb-2 shrink-0 text-xs text-muted-foreground">
-                        Drag a part anywhere: green = it can be placed, red = outside the sheet or too close. Rotate with mouse (T), click to finish, Esc cancels.
+                        Drag a part anywhere: it stops at the sheet edges and other parts. Take the pointer off the sheet to park it there (red); parked parts go back to the list when you exit. Rotate with mouse (T), click to finish, Esc cancels.
                       </p>
                     )}
                     <div className={fs === i ? "flex min-h-0 flex-1 gap-2" : undefined}>

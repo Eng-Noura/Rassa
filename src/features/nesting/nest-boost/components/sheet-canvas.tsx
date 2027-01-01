@@ -13,7 +13,7 @@ moveTo,rotateGroupSnap,
 rotateSnap,bbox,
 sides,
 isDetent,path,startGroupDrag,transferGroup,
-startPick,transfer,spinTo,
+startPick,transfer,spinTo,canDrop,followPointer,
 snText,type Group,
 type Item,type MultiSel,type Pt,
 type Sel,type Settings,
@@ -94,7 +94,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
   const sheetW = sheet.W ?? sheet.stockW ?? S.W;
   const sheetH = sheet.H ?? sheet.stockH ?? S.H;
   // full screen = manual workspace: free space around the sheet, parts move anywhere
-  const pad = fullscreen ? Math.round(Math.max(sheetW, sheetH) * 0.1) : 0;
+  const pad = fullscreen ? Math.round(Math.max(sheetW, sheetH) * 0.18) : 0;
   const viewW = sheetW + 2 * pad;
   const viewH = sheetH + 2 * pad;
   // tall narrow sheets are limited by height instead of filling the whole width
@@ -170,6 +170,24 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
       measure: measureRef.current,
       snap: snapRef.current,
     }, pad, !!selRef.current?.free);
+    const spin = selRef.current?.sh === sheet ? selRef.current.spin : undefined;
+    const c = cv.getContext("2d");
+    if (spin && c && selRef.current) {
+      // turning with the mouse: a line from the pivot to the pointer shows what is in control
+      const { pm } = selRef.current;
+      c.save();
+      c.setTransform(k, 0, 0, -k, pad * k, cv.height - pad * k);
+      c.strokeStyle = c.fillStyle = "#f59e0b";
+      c.lineWidth = (2 * ratio) / k;
+      c.beginPath();
+      c.moveTo(spin.c[0], spin.c[1]);
+      c.lineTo(pm[0], pm[1]);
+      c.stroke();
+      c.beginPath();
+      c.arc(spin.c[0], spin.c[1], (5 * ratio) / k, 0, 2 * Math.PI);
+      c.fill();
+      c.restore();
+    }
   }, [sheet, k, S, selRef, multiRef, ratio, pad]);
 
   // layout effect: the resized back-buffer is repainted before the browser shows it (no blank flash while zooming)
@@ -250,6 +268,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
       // free rotation: 5° per notch, hold Shift for 1° fine steps (Shift+wheel may arrive as deltaX)
       const dy = e.deltaY || e.deltaX;
       if (rotateSnap(s, S, (dy > 0 ? 1 : -1) * (e.shiftKey ? 1 : 5))) angleClick(s.it.rot);
+      followPointer(s, S);
       onChange();
     };
     cv.addEventListener("wheel", onWheel, { passive: false });
@@ -396,6 +415,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
         }}
         onAuxClick={(e) => e.preventDefault()}
         onPointerDown={(e) => {
+          if (multiRef.current) multiRef.current.free = !!fullscreen;
           if (e.button === 1) {
             const sc = getScroller();
             if (!sc) return;
@@ -461,7 +481,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
         onPointerUp={(e) => {
           if (endGesture(e, false)) return;
           const d = selRef.current;
-          if (fullscreen && d && !d.fresh && !d.spin && dragRef.current && !d.bad) {
+          if (fullscreen && d && !d.fresh && !d.spin && dragRef.current && canDrop(d, S)) {
             // released a dragged part on a good spot: place it and keep it selected
             dragRef.current = false;
             selRef.current = null;
@@ -471,7 +491,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           }
           // press on a part in the list, keep the button down, release over the sheet = drop it here
           const s = selRef.current;
-          if (!dragRef.current || !s || !s.fresh || s.idx !== index || s.bad) return;
+          if (!dragRef.current || !s || !s.fresh || s.idx !== index || !canDrop(s, S)) return;
           dragRef.current = false;
           selRef.current = null;
           onChange();
@@ -543,6 +563,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
               paint(); // rubber band only: no need to re-render the page
             } else {
               const ms = multiRef.current;
+              if (ms) ms.free = !!fullscreen;
               if (ms?.drag) {
                 moveGroup(ms, S, m[0] - ms.drag.pm[0], m[1] - ms.drag.pm[1]);
                 if (!raf.current) {
@@ -556,6 +577,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
             return;
           }
           const cm = multiRef.current;
+          if (cm) cm.free = !!fullscreen;
           if (cm?.carry && cm.drag && cm.sh !== sheet) {
             // pointer is over another sheet: the whole group jumps there if it fits (same thickness/material)
             if (transferGroup(cm, S, sheet, index, mm(e))) onChange();
@@ -611,12 +633,16 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
           const s = selRef.current;
           if (!s) return;
           if (s.spin) {
-            s.spin = undefined; // the click ends the rotation; a red part stays in hand
-            if (!s.bad) selRef.current = null;
+            s.spin = undefined; // the click ends the rotation; a red part stays in hand, under the mouse
+            if (canDrop(s, S)) selRef.current = null;
+            else {
+              s.pm = mm(e);
+              followPointer(s, S);
+            }
             onChange();
             return;
           }
-          if (s.bad) return; // red = overlapping: move to a free spot (or Esc) first
+          if (!canDrop(s, S)) return; // red on the sheet = overlapping: move to a free spot (or Esc) first
           // a part still floating outside every sheet drops in only if there is room at the click
           if (inGhost(s) && !transfer(s, S, sheet, index, mm(e))) return;
           if (s.idx === index) {

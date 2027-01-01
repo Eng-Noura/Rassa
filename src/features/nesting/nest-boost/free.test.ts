@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { bbox, makeSettings, moveTo, newSheet, setCellCanvasFactory, sides, startPick, type Group, type Item, type Pt } from "./engine";
+import { bbox, canDrop, followPointer, rotate, isParked, makeSettings, minSheetSize, moveGroup, moveTo, newSheet, removeParked, setCellCanvasFactory, sides, startGroupDrag, startPick, type Group, type Item, type MultiSel, type Pt } from "./engine";
 import { fakeCanvasFactory } from "./fake-canvas";
 
 beforeAll(() => setCellCanvasFactory(fakeCanvasFactory));
@@ -26,12 +26,70 @@ describe("manual workspace drag", () => {
     expect(sel.bad).toBe(false);
   });
 
-  it("may leave the sheet (red) and can reach a clear spot beyond a part", () => {
+  it("stops at the sheet edges, keeping the margin", () => {
+    const { a, sel } = setup();
+    for (const [x, y] of [[-500, 100], [100, -500], [100, 900]]) {
+      moveTo(sel, S, x, y);
+      const bb = bbox(sides(a).o);
+      expect(bb[0]).toBeGreaterThanOrEqual(5 - 0.01);
+      expect(bb[1]).toBeGreaterThanOrEqual(5 - 0.01);
+      expect(bb[3]).toBeLessThanOrEqual(495 + 0.01);
+      expect(sel.bad).toBe(false);
+    }
+  });
+
+  it("can reach a clear spot beyond a part", () => {
     const { a, sel } = setup();
     moveTo(sel, S, 700, 100);
     expect(Math.abs(a.x - 700)).toBeLessThanOrEqual(5);
-    moveTo(sel, S, -200, 100);
-    expect(Math.abs(a.x + 200)).toBeLessThanOrEqual(5);
+  });
+});
+
+describe("parking beside the sheet", () => {
+  it("can be left off the sheet, isn't counted in the sheet size, and returns to the list", () => {
+    const sh = newSheet(10, "S235");
+    const a: Item = { g, rot: 0, x: 100, y: 100 };
+    sh.items.push(a);
+    const sel = { ...startPick(sh, 0, a, [100, 100]), free: true };
+    sel.pm = [100, -100]; // the pointer is off the sheet
+    moveTo(sel, S, 100, -100);
+    expect(isParked(sh, S, a)).toBe(true);
     expect(sel.bad).toBe(true);
+    expect(canDrop(sel, S)).toBe(true);
+    expect(minSheetSize(sh, S).w).toBeLessThan(50);
+    expect(removeParked({ sheets: [sh], un: [], skip: [] }, S)).toBe(true);
+    expect(sh.items).toHaveLength(0);
+  });
+
+  it("moves a whole group off the sheet and back", () => {
+    const sh = newSheet(10, "S235");
+    const a: Item = { g, rot: 0, x: 100, y: 100 };
+    const b: Item = { g, rot: 0, x: 220, y: 100 };
+    sh.items.push(a, b);
+    const ms = { sh, idx: 0, items: [a, b], free: true } as MultiSel;
+    startGroupDrag(ms, S, [150, 120]);
+    moveGroup(ms, S, 0, -250);
+    expect(isParked(sh, S, a) && isParked(sh, S, b)).toBe(true);
+    expect(ms.drag?.bad).toBe(false);
+    ms.drag = undefined;
+    startGroupDrag(ms, S, [150, -130]);
+    moveGroup(ms, S, 0, 250);
+    expect(isParked(sh, S, a) || isParked(sh, S, b)).toBe(false);
+    expect(ms.drag!.bad).toBe(false);
+  });
+});
+
+describe("turning a held part", () => {
+  it("comes back centred on the pointer", () => {
+    const sh = newSheet(10, "S235");
+    const a: Item = { g, rot: 0, x: 300, y: 200 };
+    sh.items.push(a);
+    const sel = { ...startPick(sh, 0, a, [305, 205]), free: true }; // held by a corner
+    rotate(sel, S, 90);
+    sel.pm = [500, 250];
+    followPointer(sel, S);
+    const bb = bbox(sides(a).o);
+    expect(Math.abs((bb[0] + bb[2]) / 2 - 500)).toBeLessThanOrEqual(5);
+    expect(Math.abs((bb[1] + bb[3]) / 2 - 250)).toBeLessThanOrEqual(5);
   });
 });

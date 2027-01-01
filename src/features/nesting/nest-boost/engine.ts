@@ -168,9 +168,37 @@ export function sheetExtent(sh: Sheet): { w: number; h: number } {
   return { w: mx, h: my };
 }
 
+/** Is the part (partly) off the sheet? The manual workspace lets parts wait there; they are not part of the nest. */
+export function isParked(sh: Sheet, S0: Settings, it: Item): boolean {
+  const S = effS(sh, S0);
+  const b = bbox(sides(it).o);
+  return b[0] < -0.01 || b[1] < -0.01 || b[2] > (sh.W ?? S.W) + 0.01 || b[3] > (sh.H ?? S.H) + 0.01;
+}
+
+/** Takes every parked part off the sheets (so it counts as not nested again). True when there was any. */
+export function removeParked(res: OptResult, S: Settings): boolean {
+  let any = false;
+  for (const sh of res.sheets) {
+    const kept = sh.items.filter((it) => !isParked(sh, S, it));
+    if (kept.length === sh.items.length) continue;
+    sh.items.splice(0, sh.items.length, ...kept);
+    any = true;
+  }
+  return any;
+}
+
+const overSheet = (sh: Sheet, S: Settings, p: Pt) => p[0] >= 0 && p[1] >= 0 && p[0] <= (sh.W ?? S.W) && p[1] <= (sh.H ?? S.H);
+
+/** May the held part be left where it is? Red off the sheet is fine (parked), red on another part is not. */
+export function canDrop(sel: Sel, S0: Settings): boolean {
+  if (!sel.bad) return true;
+  const S = effS(sel.sh, S0);
+  return !!sel.free && !inGhost(sel) && isParked(sel.sh, S, sel.it) && !hitsParts(sel, S, sel.it.x, sel.it.y);
+}
+
 /** Smallest physical size this sheet can be trimmed to without cutting into its parts. */
 export function minSheetSize(sh: Sheet, S: Settings): { w: number; h: number } {
-  const e = sheetExtent(sh);
+  const e = sheetExtent({ ...sh, items: sh.items.filter((it) => !isParked(sh, S, it)) });
   const m = mgOf(sh, S);
   return { w: Math.round(e.w + m), h: Math.round(e.h + m) };
 }
@@ -2794,6 +2822,25 @@ function hitsParts(sel: Sel, S: Settings, x: number, y: number) {
   return gridBad(S, { ...sel.sh, solo: true }, sel.it, x, y, sel.oth);
 }
 
+/** The position closest to x/y that keeps the held part inside the sheet margin. */
+function insideSheet(sel: Sel, S: Settings, x: number, y: number): Pt {
+  const b = bbox(sides(sel.it).o);
+  const axis = (t: number, lo: number, hi: number, size: number) => {
+    const edge = hi - lo <= size - 2 * mgOf(sel.sh, S) + 0.01 ? mgOf(sel.sh, S) : 0; // same rule as stopAtEdges
+    const min = edge - lo;
+    const max = size - edge - hi;
+    if (max < min - 0.01) return snapV(S, t); // longer than the sheet: nothing to hold it to
+    let v = snapV(S, Math.min(max, Math.max(min, t)));
+    if (v < min - 0.01) v += S.cell;
+    else if (v > max + 0.01) v -= S.cell;
+    return v;
+  };
+  return [
+    axis(x, b[0] - sel.it.x, b[2] - sel.it.x, sel.sh.W ?? S.W),
+    axis(y, b[1] - sel.it.y, b[3] - sel.it.y, sel.sh.H ?? S.H),
+  ];
+}
+
 /** Goes to the target if it is clear, otherwise slides towards it until it touches a part. */
 function freeMove(sel: Sel, S: Settings, tx: number, ty: number) {
   const it = sel.it;
@@ -2827,8 +2874,9 @@ function freeMove(sel: Sel, S: Settings, tx: number, ty: number) {
 export function moveTo(sel: Sel, S0: Settings, tx: number, ty: number) {
   const S = effS(sel.sh, S0);
   if (sel.free && !inGhost(sel)) {
-    // manual workspace: the part may leave the sheet (red) but stops at the other parts
-    freeMove(sel, S, snapV(S, tx), snapV(S, ty));
+    // manual workspace: stops at the edges and other parts; goes off the sheet only when the pointer does
+    const [x, y] = overSheet(sel.sh, S, sel.pm) ? insideSheet(sel, S, tx, ty) : [snapV(S, tx), snapV(S, ty)];
+    freeMove(sel, S, x, y);
     sel.bad = isBad(sel, S);
     return;
   }
@@ -2885,6 +2933,7 @@ export function transfer(sel: Sel, S0: Settings, sh: Sheet, idx: number, m: Pt):
   sel.oth = othersOf(sh, it);
   it.x = snapV(S, m[0] - sel.off[0]);
   it.y = snapV(S, m[1] - sel.off[1]);
+  if (sel.free && overSheet(sh, S, m)) [it.x, it.y] = insideSheet(sel, S, it.x, it.y);
   const bad = isBad(sel, S);
   if (bad && !sel.bad && !sel.free) {
     sel.sh = sv.sh;
@@ -2901,29 +2950,49 @@ export function transfer(sel: Sel, S0: Settings, sh: Sheet, idx: number, m: Pt):
   return true;
 }
 /** Rotates the picked part by `d` degrees (any angle) around the centre of its bounding box. */
+/** Where the pointer holds the part once it has turned. In the manual workspace it is the part's centre,
+ *  so a turned part comes back under the mouse instead of trailing it from a distance. */
+function grabAfterTurn(sel: Sel) {
+  if (!sel.free) {
+    sel.off = [sel.pm[0] - sel.it.x, sel.pm[1] - sel.it.y];
+    return;
+  }
+  const b = bbox(sides(sel.it).o);
+  sel.off = [(b[0] + b[2]) / 2 - sel.it.x, (b[1] + b[3]) / 2 - sel.it.y];
+}
+
+/** Brings the held part back under the pointer (manual workspace; the pointer must be on the canvas). */
+export function followPointer(sel: Sel, S: Settings) {
+  if (sel.free && !inGhost(sel)) moveTo(sel, S, sel.pm[0] - sel.off[0], sel.pm[1] - sel.off[1]);
+}
+
 export function rotate(sel: Sel, S0: Settings, d: number) {
   const S = effS(sel.sh, S0);
   const it = sel.it;
+  const parked = isParked(sel.sh, S, it);
   const b = bbox(sides(it).o);
   it.rot = normAngle(it.rot + d);
   const c = bbox(sides(it).o);
   it.x = snapV(S, it.x + (b[0] + b[2] - c[0] - c[2]) / 2);
   it.y = snapV(S, it.y + (b[1] + b[3] - c[1] - c[3]) / 2);
+  if (sel.free && !parked) [it.x, it.y] = insideSheet(sel, S, it.x, it.y);
   // Rotation is never blocked: if there's no room the part turns anyway and is
   // flagged invalid (drawn red) until it is moved to a free spot.
   sel.bad = isBad(sel, S);
-  sel.off = [sel.pm[0] - it.x, sel.pm[1] - it.y];
+  grabAfterTurn(sel);
 }
 
 /** Turns the held part to `deg` around the fixed point `c` (no drift while the mouse spins it). */
 export function spinTo(sel: Sel, S0: Settings, deg: number, c: Pt) {
   const S = effS(sel.sh, S0);
   const it = sel.it;
+  const parked = isParked(sel.sh, S, it);
   const turn = (a: number) => {
     it.rot = normAngle(a);
     const b = bbox(sides(it).o);
     it.x = snapV(S, it.x + c[0] - (b[0] + b[2]) / 2);
     it.y = snapV(S, it.y + c[1] - (b[1] + b[3]) / 2);
+    if (!parked) [it.x, it.y] = insideSheet(sel, S, it.x, it.y);
   };
   const from = { rot: it.rot, x: it.x, y: it.y };
   const clear = !hitsParts(sel, S, it.x, it.y);
@@ -2941,7 +3010,7 @@ export function spinTo(sel: Sel, S0: Settings, deg: number, c: Pt) {
     Object.assign(it, ok);
   }
   sel.bad = isBad(sel, S);
-  sel.off = [sel.pm[0] - it.x, sel.pm[1] - it.y];
+  grabAfterTurn(sel);
 }
 
 /** Rotation detents: the wheel stops at every multiple of this many degrees (0, 45, 90, 135, ...). */
@@ -2982,6 +3051,8 @@ export function rotateSnap(sel: Sel, S0: Settings, d: number): boolean {
 
 /** Several parts of ONE sheet selected together; they move as a rigid group. */
 export interface MultiSel {
+  /** Manual workspace: the group may be parked off the sheet. */
+  free?: boolean;
   sh: Sheet;
   idx: number;
   items: Item[];
@@ -3056,8 +3127,14 @@ function groupBad(ms: MultiSel, S0: Settings, dx: number, dy: number): boolean {
   const W = ms.sh.W ?? S.W;
   const H = ms.sh.H ?? S.H;
   const mg = mgOf(ms.sh, S);
+  const off = !!ms.free && !overSheet(ms.sh, S, d.ptr);
   for (let i = 0; i < ms.items.length; i++) {
     const b = d.obb[i];
+    if (off) {
+      // parking beside the sheet: only the other parts stop it
+      if (gridBad(S, { ...ms.sh, solo: true }, ms.items[i], d.base[i][0] + dx, d.base[i][1] + dy, d.oth)) return true;
+      continue;
+    }
     if (b[0] + dx < mg - 0.01 || b[1] + dy < mg - 0.01 || b[2] + dx > W - mg + 0.01 || b[3] + dy > H - mg + 0.01) return true;
     if (gridBad(S, ms.sh, ms.items[i], d.base[i][0] + dx, d.base[i][1] + dy, d.oth)) return true;
   }
@@ -3084,9 +3161,12 @@ export function moveGroup(ms: MultiSel, S0: Settings, dx: number, dy: number) {
   };
   const mg = mgOf(ms.sh, S);
   const side = (move: number, i: 0 | 1, size: number) => stopAtEdges(move, Math.min(...d.obb.map((b) => b[i])), Math.max(...d.obb.map((b) => b[i + 2])), size, mg, c);
-  const tx = Math.round(side(dx, 0, ms.sh.W ?? S.W) / c);
-  const ty = Math.round(side(dy, 1, ms.sh.H ?? S.H) / c);
-  if (d.bad) {
+  const off = !!ms.free && !overSheet(ms.sh, S, d.ptr);
+  const tx = Math.round((off ? dx : side(dx, 0, ms.sh.W ?? S.W)) / c);
+  const ty = Math.round((off ? dy : side(dy, 1, ms.sh.H ?? S.H)) / c);
+  // coming back from beside the sheet: nothing to slide from, so follow the pointer until it is clear
+  const returning = !!ms.free && !off && ms.items.some((it) => isParked(ms.sh, S, it));
+  if (d.bad || returning) {
     apply(tx, ty);
     d.bad = groupBad(ms, S, tx * c, ty * c);
     return;
@@ -3332,7 +3412,7 @@ export function drawSheet(sh: Sheet, cv: HTMLCanvasElement, k: number, S: Settin
   c.strokeRect(dmg, dmg, W - 2 * dmg, H - 2 * dmg);
   c.setLineDash([]);
   for (const it of sh.items) {
-    c.fillStyle = selItem === it && (selBad || okGreen) ? (selBad ? "#ef4444" : "#22c55e") : partColor(it.g);
+    c.fillStyle = selItem === it && (selBad || okGreen) ? (selBad ? "#ef4444" : "#22c55e") : pad && isParked(sh, S, it) ? "#ef4444" : partColor(it.g);
     const P = path(it.g, it.rot, it.x, it.y);
     c.fill(P, "evenodd");
     c.globalAlpha = selItem === it ? 0.75 : 1;
