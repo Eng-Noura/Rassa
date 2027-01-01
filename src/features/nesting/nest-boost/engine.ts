@@ -2789,12 +2789,46 @@ function stopAtEdges(move: number, lo: number, hi: number, size: number, mg: num
   return min > max ? move : Math.min(max, Math.max(min, move));
 }
 
+/** Does the held part, at x/y, come closer to another part than the spacing allows? The sheet edges don't count. */
+function hitsParts(sel: Sel, S: Settings, x: number, y: number) {
+  return gridBad(S, { ...sel.sh, solo: true }, sel.it, x, y, sel.oth);
+}
+
+/** Goes to the target if it is clear, otherwise slides towards it until it touches a part. */
+function freeMove(sel: Sel, S: Settings, tx: number, ty: number) {
+  const it = sel.it;
+  // already on top of a part (just brought in, or turned there): let it be dragged out
+  if (!hitsParts(sel, S, tx, ty) || hitsParts(sel, S, it.x, it.y)) {
+    it.x = tx;
+    it.y = ty;
+    return;
+  }
+  const n = Math.max(1, Math.ceil(Math.hypot(tx - it.x, ty - it.y) / 3));
+  const sx = (tx - it.x) / n;
+  const sy = (ty - it.y) / n;
+  const go = (x: number, y: number) => {
+    const gx = snapV(S, x);
+    const gy = snapV(S, y);
+    if ((gx === it.x && gy === it.y) || hitsParts(sel, S, gx, gy)) return false;
+    it.x = gx;
+    it.y = gy;
+    return true;
+  };
+  let px = it.x; // unsnapped path, so steps smaller than a grid cell still add up
+  let py = it.y;
+  for (let i = 0; i < n; i++) {
+    px += sx;
+    py += sy;
+    if (snapV(S, px) === it.x && snapV(S, py) === it.y) continue;
+    if (!go(px, py) && !go(px, it.y) && !go(it.x, py)) break;
+  }
+}
+
 export function moveTo(sel: Sel, S0: Settings, tx: number, ty: number) {
   const S = effS(sel.sh, S0);
   if (sel.free && !inGhost(sel)) {
-    // manual workspace: the part follows the pointer anywhere; an invalid spot only turns it red
-    sel.it.x = snapV(S, tx);
-    sel.it.y = snapV(S, ty);
+    // manual workspace: the part may leave the sheet (red) but stops at the other parts
+    freeMove(sel, S, snapV(S, tx), snapV(S, ty));
     sel.bad = isBad(sel, S);
     return;
   }
@@ -2885,10 +2919,27 @@ export function rotate(sel: Sel, S0: Settings, d: number) {
 export function spinTo(sel: Sel, S0: Settings, deg: number, c: Pt) {
   const S = effS(sel.sh, S0);
   const it = sel.it;
-  it.rot = normAngle(deg);
-  const b = bbox(sides(it).o);
-  it.x = snapV(S, it.x + c[0] - (b[0] + b[2]) / 2);
-  it.y = snapV(S, it.y + c[1] - (b[1] + b[3]) / 2);
+  const turn = (a: number) => {
+    it.rot = normAngle(a);
+    const b = bbox(sides(it).o);
+    it.x = snapV(S, it.x + c[0] - (b[0] + b[2]) / 2);
+    it.y = snapV(S, it.y + c[1] - (b[1] + b[3]) / 2);
+  };
+  const from = { rot: it.rot, x: it.x, y: it.y };
+  const clear = !hitsParts(sel, S, it.x, it.y);
+  turn(deg);
+  if (clear && hitsParts(sel, S, it.x, it.y)) {
+    // the asked angle runs into a part: turn the short way only as far as it stays clear
+    Object.assign(it, from);
+    const d = ((((deg - from.rot) % 360) + 540) % 360) - 180;
+    let ok = { ...from };
+    for (let i = 1; i <= Math.abs(d); i++) {
+      turn(from.rot + Math.sign(d) * i);
+      if (hitsParts(sel, S, it.x, it.y)) break;
+      ok = { rot: it.rot, x: it.x, y: it.y };
+    }
+    Object.assign(it, ok);
+  }
   sel.bad = isBad(sel, S);
   sel.off = [sel.pm[0] - it.x, sel.pm[1] - it.y];
 }
