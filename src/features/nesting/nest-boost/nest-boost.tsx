@@ -53,7 +53,7 @@ nudgeGroup,
 rotateGroup,separateGroup,placedCounts,
 problemMessages,
 resizeSheet,
-type Item,alignParts,type AlignEdge,setSheetSize,removeParked,isParked,canDrop,followPointer,startPick,spinTo,bbox,
+GRID_CELL,type Item,alignParts,type AlignEdge,setSheetSize,removeParked,isParked,canDrop,followPointer,startPick,spinTo,bbox,
 rotate,
 regap,runOptimize,
 canContinueOn,
@@ -124,7 +124,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const [msg, setMsg] = React.useState(DEFAULT_MSG);
   const [units, setUnits] = React.useState("1");
   const [cfg, setCfg] = React.useState<NestCfg>({
-    W: "6000", H: "1500", mg: "5", gp: "5", cell: "5", ro: "2", tm: "20", pair: true, common: false, sources: [], fallback: true,
+    W: "6000", H: "1500", mg: "5", gp: "5", cell: String(GRID_CELL), ro: "2", tm: "20", pair: true, common: false, sources: [], fallback: true,
   });
   const [running, setRunning] = React.useState(false);
   const [status, setStatus] = React.useState("");
@@ -597,7 +597,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   function readSettings(c: typeof cfg = cfg): Settings | null {
     const v = {
       W: Number(c.W), H: Number(c.H), mg: Number(c.mg), gp: Number(c.gp),
-      cell: Number(c.cell), ro: Number(c.ro),
+      cell: GRID_CELL, ro: Number(c.ro), // not a saved choice: older projects stored 5
     };
     if (!(v.W > 0 && v.H > 0 && v.cell > 0 && v.mg >= 0 && v.gp >= 0)) return null;
     return makeSettings(v);
@@ -1372,7 +1372,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const stillToPlace = groups.map((g) => ({ g, n: leftOf(g, placed) })).filter((x) => x.n > 0);
   // Part Segmentation, phase 2: does each part fit the sheet? (read-only status, nothing is changed)
   const fitMap = React.useMemo(() => {
-    const v = { W: Number(cfg.W), H: Number(cfg.H), mg: Number(cfg.mg), gp: Number(cfg.gp), cell: Number(cfg.cell), ro: Number(cfg.ro) };
+    const v = { W: Number(cfg.W), H: Number(cfg.H), mg: Number(cfg.mg), gp: Number(cfg.gp), cell: GRID_CELL, ro: Number(cfg.ro) };
     // same validity rule as readSettings(): while the sheet fields are being typed, show no status
     if (!(v.W > 0 && v.H > 0 && v.cell > 0 && v.mg >= 0 && v.gp >= 0)) return new Map<number, FitResult>();
     return classifyAll(groups, makeSettings(v));

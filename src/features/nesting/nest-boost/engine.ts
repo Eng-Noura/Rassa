@@ -1582,6 +1582,10 @@ export function rotList(ro: number): number[] {
   return Array.from({ length: 360 / step }, (_, i) => i * step);
 }
 
+/** Grid cell of the optimiser (mm). Between slanted or round parts the gap is the asked spacing plus up to about
+ *  two cells, so a smaller cell packs closer but is slower. */
+export const GRID_CELL = 2;
+
 export function makeSettings(v: { W: number; H: number; mg: number; gp: number; cell: number; ro: number }): Settings {
   const x0 = v.mg - v.gp / 2;
   return {
