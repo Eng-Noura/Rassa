@@ -7,6 +7,16 @@ const METHODS: [ConeBy, string][] = [["height", "Height"], ["apex", "Apex height
 
 /** The front view of the cone with the dimension that the method asks for. */
 function Drawing({ by }: { by: ConeBy }) {
+  if (by === "truncated") {
+    return (
+      <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" stroke="currentColor" aria-hidden>
+        <path d="M60 180 L105 97 L225 116 L260 180 Z" strokeWidth={2} />
+        <path d="M105 97 L160 -3 L225 116" strokeDasharray="5 4" opacity={0.4} />
+        <path d="M160 5 V200" strokeDasharray="8 4 2 4" opacity={0.4} />
+        <path d="M165 106 H285 M264 180 H285 M280 106 V180 M60 184 V205 M260 184 V205 M60 200 H260 M105 97 H175 M146 58 Q160 66 174 58" opacity={0.7} />
+      </svg>
+    );
+  }
   return (
     <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" stroke="currentColor" aria-hidden>
       <path d="M60 180 L120 70 H200 L260 180 Z" strokeWidth={2} />
@@ -25,19 +35,43 @@ const card = "relative flex flex-col items-center gap-1 rounded-lg border bg-car
 
 /** The cone types, in the place of the shape cards; the frustum opens its four ways of giving the sizes. */
 export function ConeCards({ by, onBy, onFrustum, startOpen }: { by: ConeBy; onBy: (by: ConeBy) => void; onFrustum: () => void; startOpen?: boolean }) {
-  const [open, setOpen] = React.useState(!!startOpen);
+  const [open, setOpen] = React.useState<"" | "frustum" | "truncation">(!startOpen ? "" : by === "truncated" ? "truncation" : "frustum");
   const grid = "grid grid-cols-2 gap-2 xl:grid-cols-3";
   if (!open) {
     return (
       <>
         <p className="mb-1.5 mt-1 text-sm font-semibold">Cones</p>
         <div className={grid}>
-          <button type="button" className={`${card} border-border hover:bg-muted`} onClick={() => { setOpen(true); onFrustum(); }}>
+          <button type="button" className={`${card} border-border hover:bg-muted`} onClick={() => { setOpen("frustum"); onFrustum(); if (by === "truncated") onBy("height"); }}>
             <span className="block h-20 w-full text-primary"><Drawing by="height" /></span>Right Cone Frustum
           </button>
-          {["Right Cone Truncation", "Oblique Cone"].map((label) => (
+          <button type="button" className={`${card} border-border hover:bg-muted`} onClick={() => { setOpen("truncation"); onBy("truncated"); }}>
+            <span className="block h-20 w-full text-primary"><Drawing by="truncated" /></span>Right Cone Truncation
+          </button>
+          {["Oblique Cone"].map((label) => (
             <button key={label} type="button" disabled title="Coming soon" className={`${card} border-border opacity-50`}>
               <span className="block h-20 w-full"><Drawing by="height" /></span>{label}
+              <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal">Soon</span>
+            </button>
+          ))}
+        </div>
+      </>
+    );
+  }
+  if (open === "truncation") {
+    return (
+      <>
+        <div className="mb-1.5 mt-1 flex items-center gap-2">
+          <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setOpen("")}>← Cones</button>
+          <p className="text-sm font-semibold">Right Cone Truncation</p>
+        </div>
+        <div className={grid}>
+          <button type="button" aria-pressed={by === "truncated"} onClick={() => onBy("truncated")} className={`${card} border-primary bg-primary/10 text-primary`}>
+            <span className="block h-20 w-full"><Drawing by="truncated" /></span>Top Truncated
+          </button>
+          {["Top and Base Truncated", "Top by Two Planes", "Base by Two Planes", "Base Truncated"].map((label) => (
+            <button key={label} type="button" disabled title="Coming soon" className={`${card} border-border opacity-50`}>
+              <span className="block h-20 w-full"><Drawing by="truncated" /></span>{label}
               <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal">Soon</span>
             </button>
           ))}
@@ -48,7 +82,7 @@ export function ConeCards({ by, onBy, onFrustum, startOpen }: { by: ConeBy; onBy
   return (
     <>
       <div className="mb-1.5 mt-1 flex items-center gap-2">
-        <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setOpen(false)}>← Cones</button>
+        <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setOpen("")}>← Cones</button>
         <p className="text-sm font-semibold">Right Cone Frustum</p>
       </div>
       <div className={grid}>
@@ -66,8 +100,9 @@ export function ConeCards({ by, onBy, onFrustum, startOpen }: { by: ConeBy; onBy
 }
 
 /** The front view of the chosen method, with the sizes typed on it. */
-export function ConeMethod({ by, d1, d2, value, onD1, onD2, onValue }: {
+export function ConeMethod({ by, d1, d2, value, onD1, onD2, onValue, cut, angle, onCut, onAngle }: {
   by: ConeBy;
+  cut: string; angle: string; onCut: (v: string) => void; onAngle: (v: string) => void;
   d1: string; d2: string; value: string;
   onD1: (v: string) => void; onD2: (v: string) => void; onValue: (v: string) => void;
 }) {
@@ -84,7 +119,10 @@ export function ConeMethod({ by, d1, d2, value, onD1, onD2, onValue }: {
     <div className="space-y-2">
       <div className="relative mx-auto aspect-[320/220] w-full max-w-sm">
         <Drawing by={by} />
-        {box("Top Ø", d2, onD2, "left-1/2 top-[7%]", "Top Ø")}
+        {by === "truncated" ? <>
+          {box("Cone angle °", angle, onAngle, "left-1/2 top-[5%]")}
+          {box("Cut angle °", cut, onCut, "left-[20%] top-[34%]")}
+        </> : box("Top Ø", d2, onD2, "left-1/2 top-[7%]", "Top Ø")}
         {box("Bottom Ø", d1, onD1, "left-1/2 bottom-0")}
         {box(by === "apex" ? "Apex height" : by === "angle" ? "Angle °" : "Height", value, onValue,
           by === "angle" ? "left-1/2 top-[66%]" : "left-[87%] top-[48%]")}

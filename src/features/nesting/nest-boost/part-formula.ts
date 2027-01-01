@@ -1,5 +1,6 @@
 import { meanDiameter } from "@/lib/develop/miter";
 import { coneFlat, cylPartFlat, type Group, type ManualShape, type Pt } from "./engine";
+import { truncatedCone } from "@/lib/develop/cone-truncated";
 
 /** How a part's outline and area are worked out, as lines of text with the real numbers filled in. */
 export interface ShapeFormula {
@@ -86,6 +87,14 @@ export function formulaFromShape(s: ManualShape): ShapeFormula | null {
         base = c.len * s.h;
         steps.push(`Area = arc × height = ${f(c.len)} × ${f(s.h)} = ${f0(base)} mm²`);
       }
+      break;
+    }
+    case "conetrunc": {
+      title = "Truncated cone (flat pattern)";
+      const flat = truncatedCone({ d: s.d, angle: s.angle, h: s.h, cut: s.cut, basis: "mean", t: 0 });
+      if (!flat) return null;
+      base = flat.areaMm2;
+      steps.push(`Area of the unrolled outline (base Ø${f(s.d)}, cone angle ${f(s.angle)}°, height ${f(s.h)}, cut ${f(s.cut)}°) = ${f0(base)} mm²`);
       break;
     }
     case "cone": {

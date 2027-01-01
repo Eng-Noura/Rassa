@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { truncatedCone, type TruncatedCone } from "./cone-truncated";
+import { buildDefaultAreaFormula } from "@/server/calc/takeoff";
+import { nestShapeOf } from "@/features/nesting/part-routing";
+import { buildManualShape } from "@/features/nesting/nest-boost/engine";
 
 const ref: TruncatedCone = { d: 1000, angle: 60, h: 200, cut: 10, basis: "outside", t: 20 };
 const radius = ([x, y]: [number, number]) => Math.hypot(x, y);
@@ -22,5 +25,18 @@ describe("top truncated cone", () => {
   });
   it("refuses a cut that runs into the base", () => {
     expect(truncatedCone({ ...ref, cut: 60 })).toBeNull();
+  });
+});
+
+describe("truncated cone in the Part List", () => {
+  const geometry = { d1: 0.98268, d2: 0, height: 0.2, entry: { by: "truncated", basis: "outside", d1: 1000, d2: 10, v: 60 } };
+  it("takes its area from the unrolled outline, not the full cone", () => {
+    const area = Number(buildDefaultAreaFormula("CONE", geometry));
+    expect(area).toBeCloseTo(truncatedCone(ref)!.areaMm2 / 1e6, 4);
+  });
+  it("is nested with the same outline", () => {
+    const shape = nestShapeOf({ partType: "CONE", geometry })!;
+    const built = buildManualShape(shape);
+    expect("error" in built ? 0 : built.w).toBeCloseTo(1965.359, 1);
   });
 });

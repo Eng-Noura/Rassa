@@ -130,13 +130,15 @@ export function nestShapeOf(part: { partType: string; geometry: Record<string, u
   return nestShapeFromFormula(part.areaFormula ?? null, num(g.width), num(g.length));
 }
 
-export type ConeShape = { kind: "cone"; d1: number; d2: number; h: number } | { kind: "cylinder"; d: number; h: number };
+export type ConeShape = { kind: "cone"; d1: number; d2: number; h: number } | { kind: "cylinder"; d: number; h: number } | { kind: "conetrunc"; d: number; angle: number; h: number; cut: number };
 
 /** A cone is nested as its flat pattern, from the two diameters and the height as typed (no thickness correction). */
 function coneShapeOf(geometry: Record<string, unknown> | null): ConeShape | null {
   const g = geometry ?? {};
   const a = mm(num(g.d1)), b = mm(num(g.d2)), h = mm(num(g.height));
   const d1 = Math.max(a, b), d2 = Math.min(a, b);
+  const entry = g.entry as { by?: string; v?: number; d2?: number } | undefined;
+  if (entry?.by === "truncated") return d1 > 0 && h > 0 ? { kind: "conetrunc", d: d1, angle: num(entry.v), h, cut: num(entry.d2) } : null;
   if (!(d1 > 0 && d2 >= 0 && h > 0)) return null;
   return d1 === d2 ? { kind: "cylinder", d: d1, h } : { kind: "cone", d1, d2, h };
 }

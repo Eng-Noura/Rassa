@@ -26,6 +26,7 @@
 // allocated for this row. scrapKg/scrapPct are only present once
 // buyWeightKg is set; both are null otherwise (never 0, so "no data
 // entered yet" is distinguishable from "zero scrap").
+import { truncatedCone } from "@/lib/develop/cone-truncated";
 import { evalFormula, FormulaError } from "./formula";
 
 export const STEEL_DENSITY_KG_PER_M2_MM = 7.85;
@@ -97,9 +98,16 @@ export function buildDefaultAreaFormula(partType: PartType, geometry: Record<str
       const cutoff = typeof g.cutoffFormula === "string" ? g.cutoffFormula.trim() : "";
       return cutoff ? `width*length-(${cutoff})` : "width*length";
     }
-    case "CONE":
+    case "CONE": {
+      const entry = geometry?.entry as { by?: string; v?: number; d2?: number } | undefined;
+      if (entry?.by === "truncated") {
+        // no closed formula for the slanted cut: the area of the unrolled outline, in m²
+        const flat = truncatedCone({ d: n(geometry?.d1) * 1000, angle: n(entry.v), h: n(geometry?.height) * 1000, cut: n(entry.d2), basis: "mean", t: 0 });
+        return flat ? String(Number((flat.areaMm2 / 1e6).toFixed(6))) : "0";
+      }
       // Lateral surface area of a frustum (slant height via Pythagoras).
       return "PI()*((d1+d2)/2)*sqrt(height^2+((d1-d2)/2)^2)";
+    }
     case "PIPE":
       return "PI()*od*length";
     case "HOT_ROLLED":

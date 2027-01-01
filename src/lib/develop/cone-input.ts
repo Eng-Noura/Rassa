@@ -1,7 +1,7 @@
 // Right cone frustum: the ways its sizes can be given, and the step from inside / outside sizes to the mean surface
 // that is unrolled. Checked against Plate 'n' Sheet DXF output (1000 / 700 / 200, t = 20: 820 outside, 846.667 inside).
 
-export type ConeBy = "height" | "apex" | "angle" | "levels";
+export type ConeBy = "height" | "apex" | "angle" | "levels" | "truncated";
 export type ConeBasis = "inside" | "mean" | "outside";
 
 export interface ConeInput {
@@ -16,6 +16,7 @@ export interface ConeInput {
 
 /** Mean-surface diameters and height, or null while something is missing or impossible. */
 export function coneMeanSizes({ by, d1, d2, v, basis, t }: ConeInput): { d1: number; d2: number; h: number } | null {
+  if (by === "truncated") return null; // its sizes are not two diameters: see cone-truncated.ts
   if (!(d1 > 0 && d2 >= 0 && d2 < d1 && v > 0)) return null;
   if (by === "angle" && !(v < 180)) return null;
   let h = by === "apex" ? (v * (d1 - d2)) / d1 : by === "angle" ? (d1 - d2) / 2 / Math.tan((v * Math.PI) / 360) : v;

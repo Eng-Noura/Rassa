@@ -1,4 +1,5 @@
 // Nest Boost engine — DXF parsing, part separation and grid-based sheet nesting.
+import { truncatedCone } from "@/lib/develop/cone-truncated";
 import { developMiter, type MiterShape } from "@/lib/develop/miter";
 import { tidyPack } from "./tidy";
 import { exactFill } from "./exact-fill";
@@ -890,6 +891,8 @@ export type ManualShape =
    * height `h`. The part is the FLAT PATTERN (the cone unrolled): a circle sector, or a ring sector when `d2` > 0.
    */
   | { kind: "cone"; d1: number; d2: number; h: number; hole?: number }
+  /** A cone with its top cut by a tilted plane (see lib/develop/cone-truncated); `d` is the mean base diameter. */
+  | { kind: "conetrunc"; d: number; angle: number; h: number; cut: number; hole?: number }
   /**
    * A cylinder (pipe / shell) given by its diameter `d` and its height `h`. The part is the FLAT PATTERN (the cylinder
    * unrolled): a rectangle π·d long and `h` wide. Type the mean (neutral-line) diameter when the thickness matters.
@@ -1101,6 +1104,21 @@ export function buildManualShape(s: ManualShape): ManualGeometry | { error: stri
       area: Math.abs(area(cone)),
       per: per(cone),
     };
+  } else if (s.kind === "conetrunc") {
+    if (hole) return { error: "A cone has no hole option — untick the hole." };
+    const f = truncatedCone({ d: s.d, angle: s.angle, h: s.h, cut: s.cut, basis: "mean", t: 0 });
+    if (!f) return { error: "Check the base diameter, cone angle, height and cut angle: the cut must stay between the apex and the base." };
+    const x0 = Math.min(...f.outline.map((q) => q[0]));
+    const y0 = Math.min(...f.outline.map((q) => q[1]));
+    const cone = f.outline.map((q) => [q[0] - x0, q[1] - y0] as Pt);
+    return {
+      outer: cone,
+      holes: [],
+      w: Math.max(...cone.map((q) => q[0])),
+      h: Math.max(...cone.map((q) => q[1])),
+      area: Math.abs(area(cone)),
+      per: per(cone),
+    };
   } else if (s.kind === "rect") {
     if (!ok(s.w) || !ok(s.h)) return { error: "Enter the length and the width (greater than 0)." };
     outer = [[0, 0], [s.w, 0], [s.w, s.h], [0, s.h]];
@@ -1182,6 +1200,7 @@ export function manualPartName(s: ManualShape): string {
   if (s.kind === "cylinder") return `Cylinder flat Ø${fmtMm(s.d)}×${fmtMm(s.h)}`;
   if (s.kind === "miter") return `Cut cylinder Ø${fmtMm(s.d)} L${fmtMm(s.len)} ${fmtMm(s.a1)}°/${fmtMm(s.a2)}°`;
   if (s.kind === "arc") return `Arc R${fmtMm(s.r)} W${fmtMm(s.w)} ${fmtMm(s.angle)}°`;
+  if (s.kind === "conetrunc") return `Truncated cone Ø${fmtMm(s.d)} ${fmtMm(s.angle)}°×${fmtMm(s.h)} cut ${fmtMm(s.cut)}°`;
   if (s.kind === "cone") return `Cone flat Ø${fmtMm(s.d1)}${s.d2 > 0 ? `/Ø${fmtMm(s.d2)}` : ""}×${fmtMm(s.h)}`;
   if (s.kind === "trapezoid") return `Trapezoid ${fmtMm(s.a)}/${fmtMm(s.b)}×${fmtMm(s.h)}${s.right ? " right" : ""}${hole}`;
   return `Triangle ${fmtMm(s.a)}-${fmtMm(s.b)} ${fmtMm(s.angle)}°${hole}`;
