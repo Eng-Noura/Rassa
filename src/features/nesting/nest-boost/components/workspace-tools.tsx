@@ -1,7 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { ClipboardPaste, Copy, Grid3x3, PaintBucket, Redo2, RotateCcw, RotateCw, Undo2, Trash2 } from "lucide-react";
+import {
+  AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
+  ClipboardPaste, Copy, Grid3x3, PaintBucket, Redo2, RotateCcw, RotateCw, Undo2, Trash2,
+} from "lucide-react";
+import type { AlignEdge } from "../engine";
+
+const ALIGN: [AlignEdge, string, React.ElementType][] = [
+  ["left", "Align left", AlignStartVertical], ["centerX", "Align centres (vertical line)", AlignCenterVertical], ["right", "Align right", AlignEndVertical],
+  ["top", "Align top", AlignStartHorizontal], ["centerY", "Align centres (horizontal line)", AlignCenterHorizontal], ["bottom", "Align bottom", AlignEndHorizontal],
+];
 
 type Arr = { cols: number; rows: number };
 
@@ -14,7 +23,7 @@ export function WorkspaceTools(p: {
   array: string | null; onArrayChange: (cols: number, rows: number) => void; onArrayEnd: (keep: boolean) => void;
   width: number; height: number; onSize: (w: number, h: number) => void;
   onSpin: () => void; onAngle: (deg: number) => void; onRotate90: () => void;
-  onCopy: () => void; onPaste: () => void; onRemove: () => void;
+  onAlign: (edge: AlignEdge) => void; onCopy: () => void; onPaste: () => void; onRemove: () => void;
   onUndo: () => void; onRedo: () => void; onArray: () => void; onFill: () => void;
 }) {
   const one = p.held || p.selected === 1;
@@ -54,6 +63,20 @@ export function WorkspaceTools(p: {
             <Icon className="h-4 w-4" /> {label}
           </button>
         ))}
+      </div>
+      <div>
+        <p className="text-xs text-muted-foreground">Align (to the first selected)</p>
+        <div className="grid grid-cols-3 gap-1">
+          {ALIGN.map(([edge, label, Icon]) => (
+            <button
+              key={edge} type="button" title={label} aria-label={label} onClick={() => p.onAlign(edge)}
+              disabled={p.held || p.selected < 2 || p.running || p.array !== null}
+              className="flex h-9 items-center justify-center rounded-md border border-border bg-card hover:bg-primary/10 disabled:opacity-40"
+            >
+              <Icon className="h-4 w-4" />
+            </button>
+          ))}
+        </div>
       </div>
       {num("Angle (°)", Math.round(p.angle * 10) / 10, p.onAngle, !one)}
       {p.array !== null && (

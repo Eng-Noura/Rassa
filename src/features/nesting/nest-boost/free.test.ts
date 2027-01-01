@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { bbox, canDrop, sheetStats, followPointer, rotate, isParked, makeSettings, minSheetSize, moveGroup, moveTo, newSheet, removeParked, setCellCanvasFactory, sides, startGroupDrag, startPick, type Group, type Item, type MultiSel, type Pt } from "./engine";
+import { alignParts, bbox, canDrop, sheetStats, followPointer, rotate, isParked, makeSettings, minSheetSize, moveGroup, moveTo, newSheet, removeParked, setCellCanvasFactory, sides, startGroupDrag, startPick, type Group, type Item, type MultiSel, type Pt } from "./engine";
 import { fakeCanvasFactory } from "./fake-canvas";
 
 beforeAll(() => setCellCanvasFactory(fakeCanvasFactory));
@@ -99,5 +99,25 @@ describe("sheet statistics", () => {
     const sh = newSheet(10, "S235");
     sh.items.push({ g, rot: 0, x: 100, y: 100 }, { g, rot: 0, x: 100, y: -200 });
     expect(sheetStats(sh, S)).toMatchObject({ parts: 1, utilization: 1 });
+  });
+});
+
+describe("align", () => {
+  const make = (x: number, y: number): Item => ({ g, rot: 0, x, y });
+  it("lines the others up with the first part", () => {
+    const sh = newSheet(10, "S235");
+    const a = make(100, 100), b = make(400, 223);
+    sh.items.push(a, b);
+    expect(alignParts(sh, S, [a, b], "bottom")).toBe(0);
+    expect(b.y).toBe(100);
+    expect(b.x).toBe(400);
+  });
+  it("stops before covering another part", () => {
+    const sh = newSheet(10, "S235");
+    const a = make(100, 100), b = make(400, 100);
+    sh.items.push(a, b);
+    expect(alignParts(sh, S, [a, b], "left")).toBe(1);
+    expect(b.x - (a.x + 100)).toBeGreaterThanOrEqual(5 - 0.01);
+    expect(b.x - (a.x + 100)).toBeLessThan(11);
   });
 });

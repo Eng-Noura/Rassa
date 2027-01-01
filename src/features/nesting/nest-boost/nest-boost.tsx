@@ -53,7 +53,7 @@ nudgeGroup,
 rotateGroup,separateGroup,placedCounts,
 problemMessages,
 resizeSheet,
-type Item,setSheetSize,removeParked,isParked,canDrop,followPointer,startPick,spinTo,bbox,
+type Item,alignParts,type AlignEdge,setSheetSize,removeParked,isParked,canDrop,followPointer,startPick,spinTo,bbox,
 rotate,
 regap,runOptimize,
 canContinueOn,
@@ -1180,6 +1180,16 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
     };
   }, [arrayOpen]);
 
+  const alignSelected = (edge: AlignEdge) => {
+    const r = resultRef.current;
+    const ms = multiRef.current;
+    if (!r || !resS || !ms || ms.drag || ms.carry || selRef.current) return;
+    const short = alignParts(ms.sh, resS, ms.items, edge);
+    r.manual = true;
+    if (short) toast.info(`${short} part(s) stopped before lining up: another part or the margin is in the way`);
+    bump();
+  };
+
   const copySelected = React.useCallback(() => {
     const ms = multiRef.current;
     if (!ms || selRef.current) return false;
@@ -2178,7 +2188,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                         onRemove={() => (selRef.current ? removeHeld() : removeSelected())}
                         onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")}
                         array={arrayNote}
-                        onArray={() => previewArray(arr.cols, arr.rows)} onArrayChange={previewArray} onArrayEnd={endArray} onFill={() => addCopies("fill")}
+                        onArray={() => previewArray(arr.cols, arr.rows)} onArrayChange={previewArray} onArrayEnd={endArray} onAlign={alignSelected} onFill={() => addCopies("fill")}
                       />
                     )}
                     <div

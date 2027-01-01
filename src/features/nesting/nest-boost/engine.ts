@@ -2871,6 +2871,48 @@ function freeMove(sel: Sel, S: Settings, tx: number, ty: number) {
   }
 }
 
+export type AlignEdge = "left" | "centerX" | "right" | "top" | "centerY" | "bottom";
+
+/**
+ * Lines the other parts up with the first one, along one axis. A part that would end up on another one or over the
+ * margin stops at the last clear spot on the way. Returns how many could not get all the way.
+ */
+export function alignParts(sh: Sheet, S0: Settings, items: Item[], edge: AlignEdge): number {
+  const S = effS(sh, S0);
+  const [ref, ...rest] = items;
+  if (!ref) return 0;
+  const alongX = edge === "left" || edge === "centerX" || edge === "right";
+  const at = (it: Item) => {
+    const b = bbox(sides(it).o);
+    if (edge === "left") return b[0];
+    if (edge === "right") return b[2];
+    if (edge === "bottom") return b[1];
+    if (edge === "top") return b[3];
+    return alongX ? (b[0] + b[2]) / 2 : (b[1] + b[3]) / 2;
+  };
+  const parked = isParked(sh, S, ref); // lining up beside the sheet: only the other parts are in the way
+  let short = 0;
+  for (const it of rest) {
+    const sel = { sh, it, oth: othersOf(sh, it) } as Sel;
+    const from = alongX ? it.x : it.y;
+    const d = at(ref) - at(it);
+    const put = (v: number) => {
+      if (alongX) it.x = v;
+      else it.y = v;
+      return parked ? !hitsParts(sel, S, it.x, it.y) : !isBad(sel, S);
+    };
+    if (put(from + d)) continue; // exact, not snapped to the grid
+    short++;
+    let ok = from;
+    for (let s = 1; s < Math.abs(d); s++) {
+      if (!put(from + Math.sign(d) * s)) break;
+      ok = from + Math.sign(d) * s;
+    }
+    put(ok);
+  }
+  return short;
+}
+
 export function moveTo(sel: Sel, S0: Settings, tx: number, ty: number) {
   const S = effS(sel.sh, S0);
   if (sel.free && !inGhost(sel)) {
