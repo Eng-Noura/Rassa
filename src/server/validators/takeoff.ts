@@ -71,6 +71,11 @@ const coneSchema = z.object({
     // A cone cut into pieces stays ONE part: how many pieces around it (cuts from the apex) and along its height
     around: z.number().int().min(1).max(36).optional(),
     along: z.number().int().min(1).max(20).optional(),
+    // what was typed (mm, or degrees for the cone angle); d1 / d2 / height above are the mean-surface result
+    entry: z.object({
+      by: z.enum(["height", "apex", "angle", "levels"]), basis: z.enum(["inside", "mean", "outside"]),
+      d1: z.number().positive(), d2: z.number().min(0), v: z.number().positive(),
+    }).nullish(),
   }),
   areaFormula: z.string().max(300).optional().nullable(),
 });

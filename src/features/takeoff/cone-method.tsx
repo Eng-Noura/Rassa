@@ -21,8 +21,53 @@ function Drawing({ by }: { by: ConeBy }) {
   );
 }
 
-export function ConeMethod({ by, onBy, d1, d2, value, onD1, onD2, onValue }: {
-  by: ConeBy; onBy: (by: ConeBy) => void;
+const card = "relative flex flex-col items-center gap-1 rounded-lg border bg-card p-1.5 text-center text-xs font-medium leading-tight";
+
+/** The cone types, in the place of the shape cards; the frustum opens its four ways of giving the sizes. */
+export function ConeCards({ by, onBy, onFrustum, startOpen }: { by: ConeBy; onBy: (by: ConeBy) => void; onFrustum: () => void; startOpen?: boolean }) {
+  const [open, setOpen] = React.useState(!!startOpen);
+  const grid = "grid grid-cols-2 gap-2 xl:grid-cols-3";
+  if (!open) {
+    return (
+      <>
+        <p className="mb-1.5 mt-1 text-sm font-semibold">Cones</p>
+        <div className={grid}>
+          <button type="button" className={`${card} border-border hover:bg-muted`} onClick={() => { setOpen(true); onFrustum(); }}>
+            <span className="block h-20 w-full text-primary"><Drawing by="height" /></span>Right Cone Frustum
+          </button>
+          {["Right Cone Truncation", "Oblique Cone"].map((label) => (
+            <button key={label} type="button" disabled title="Coming soon" className={`${card} border-border opacity-50`}>
+              <span className="block h-20 w-full"><Drawing by="height" /></span>{label}
+              <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal">Soon</span>
+            </button>
+          ))}
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="mb-1.5 mt-1 flex items-center gap-2">
+        <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setOpen(false)}>← Cones</button>
+        <p className="text-sm font-semibold">Right Cone Frustum</p>
+      </div>
+      <div className={grid}>
+        {METHODS.map(([id, label]) => (
+          <button
+            key={id} type="button" aria-pressed={by === id} onClick={() => onBy(id)}
+            className={`${card} ${by === id ? "border-primary bg-primary/10 text-primary" : "border-border hover:bg-muted"}`}
+          >
+            <span className="block h-20 w-full"><Drawing by={id} /></span>{label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** The front view of the chosen method, with the sizes typed on it. */
+export function ConeMethod({ by, d1, d2, value, onD1, onD2, onValue }: {
+  by: ConeBy;
   d1: string; d2: string; value: string;
   onD1: (v: string) => void; onD2: (v: string) => void; onValue: (v: string) => void;
 }) {
@@ -37,17 +82,6 @@ export function ConeMethod({ by, onBy, d1, d2, value, onD1, onD2, onValue }: {
   );
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-4 gap-1">
-        {METHODS.map(([id, label]) => (
-          <button
-            key={id} type="button" aria-pressed={by === id} onClick={() => onBy(id)}
-            className={`rounded-lg border p-1 text-xs ${by === id ? "border-primary bg-primary/10" : "border-border"}`}
-          >
-            <span className="block h-14"><Drawing by={id} /></span>
-            {label}
-          </button>
-        ))}
-      </div>
       <div className="relative mx-auto aspect-[320/220] w-full max-w-sm">
         <Drawing by={by} />
         {box("Top Ø", d2, onD2, "left-1/2 top-[7%]", "Top Ø")}

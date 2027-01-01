@@ -106,7 +106,10 @@ export function mapPartInput(input: TakeoffPartInputData) {
     }
     case "CONE": {
       const { d1, d2, height } = input.geometry;
-      const props = { bottomDiameterMm: mToMm(Math.max(d1, d2)), topDiameterMm: mToMm(Math.min(d1, d2)), heightMm: mToMm(height), thicknessMm: input.thicknessMm };
+      const props = { bottomDiameterMm: mToMm(Math.max(d1, d2)), topDiameterMm: mToMm(Math.min(d1, d2)), heightMm: mToMm(height), thicknessMm: input.thicknessMm, ...(input.geometry.entry ? {
+        entryMethod: input.geometry.entry.by, entryBasis: input.geometry.entry.basis.toUpperCase() as "INSIDE" | "OUTSIDE" | "MEAN",
+        entryD1Mm: input.geometry.entry.d1, entryD2Mm: input.geometry.entry.d2, entryValue: input.geometry.entry.v,
+      } : {}) };
       const { around = 1, along = 1 } = input.geometry;
       if (!isSplit({ around, along })) return { partType: "CONE" as const, common, materialName, props };
       // the outline kept for a split cone is its whole flat pattern; the pieces follow from the sizes and the split

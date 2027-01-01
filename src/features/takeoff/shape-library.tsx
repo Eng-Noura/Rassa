@@ -17,7 +17,7 @@ const on = "border-primary bg-primary/10 text-primary", off = "border-border hov
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-muted disabled:cursor-default disabled:text-muted-foreground/60 disabled:hover:bg-transparent";
 const Soon = () => <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal text-muted-foreground">Soon</span>;
 
-export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, onCategory, branchCards, sizeCards, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
+export function ShapeLibrary({ linear, selected, icons, sections, profile, onSection, onPick, onOpen1d, onDraw, onCategory, branchCards, coneCards, sizeCards, hide, favorites, recent, templates, onStar, onTemplate, onRemoveTemplate }: {
   selected: string;
   icons: Record<LibraryKey, React.ReactNode>;
   /** the steel section library, the profile now typed, and what to do when a size is pressed */
@@ -34,6 +34,8 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   onCategory?: (shape: LibraryKey) => void;
   /** the branch types, listed one under the other beside the 3D view */
   branchCards?: React.ReactNode;
+  /** the cone types and their methods */
+  coneCards?: React.ReactNode;
   /** the size cards of a rod, flat bar, square bar or pipe */
   sizeCards?: (kind: OneD, query: string) => React.ReactNode;
   hide?: LibraryKey;
@@ -47,6 +49,12 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
   const [category, setCategory] = React.useState("basic");
   const [query, setQuery] = React.useState("");
   const searching = query.trim() !== "";
+  // a cone picked from anywhere (a basic shape, a part being edited) shows the cone cards
+  const [seen, setSeen] = React.useState("");
+  if (selected !== seen) {
+    setSeen(selected);
+    if (selected === "Cone" && coneCards) setCategory("cones");
+  }
   // Profiles: first the families, then the sizes of one
   const [family, setFamily] = React.useState<string | null>(null);
   const profiles = category === "profile" && !!onOpen1d;
@@ -176,6 +184,8 @@ export function ShapeLibrary({ linear, selected, icons, sections, profile, onSec
             <p className={heading}>{picked.label}</p>
             <p role="status" className="rounded-lg border border-dashed border-border p-8 text-center text-lg font-semibold text-muted-foreground">Soon</p>
           </>
+        ) : category === "cones" && coneCards ? (
+          coneCards
         ) : category === "branches" && branchCards ? (
           branchCards
         ) : category === "basic" ? (

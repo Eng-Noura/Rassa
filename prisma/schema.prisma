@@ -511,6 +511,12 @@ model ConeProps {
   heightMm         Decimal  @db.Decimal(12, 3)
   thicknessMm      Decimal  @db.Decimal(8, 3)
   diameterBasis    DiameterBasis? // no default: cone segmentation stays locked until it is chosen
+  // what was typed (the sizes above are on the mean surface)
+  entryMethod      String? // height | apex | angle | levels
+  entryBasis       DiameterBasis?
+  entryD1Mm        Decimal?       @db.Decimal(12, 3)
+  entryD2Mm        Decimal?       @db.Decimal(12, 3)
+  entryValue       Decimal?       @db.Decimal(12, 3) // height, apex height or cone angle (degrees)
 
   part TakeoffPart @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
 

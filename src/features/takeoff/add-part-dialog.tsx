@@ -35,8 +35,8 @@ import { cleanNestShape, nestShapeFromFormula } from "./nest-shape";
 import { formFromShape } from "./shape-form";
 import type { LibraryKey } from "./shape-catalog";
 import { elbowPieces, elbowPlate, elbowProblem, type ElbowShape } from "@/lib/develop/elbow";
-import { coneMeanSizes, type ConeBasis, type ConeBy } from "@/lib/develop/cone-input";
-import { ConeMethod } from "./cone-method";
+import { coneMeanSizes, type ConeBasis, type ConeBy, type ConeInput } from "@/lib/develop/cone-input";
+import { ConeCards, ConeMethod } from "./cone-method";
 import { CONE_MAX_ALONG, CONE_MAX_AROUND, conePieces, coneSplitProblem, isSplit, type ConeSpec } from "@/lib/develop/cone";
 import { ShapeView3D } from "./shape-view-3d";
 import { sectionMesh } from "./section-mesh";
@@ -96,7 +96,7 @@ const isSquare = (profile: string) => /^(\d+(?:\.\d*)?)x\1$/.test(profile);
 const emptyForm = (itemNo: number, shape: F["shape"] = "Rectangle", kind1d: F["kind1d"] = "HOT_ROLLED"): F => ({
   itemNo: String(itemNo), description: "", material: "", qty: "1", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "", thk: "",
   shape, length: "", width: "", a: "", b: "", angle: "90", d1: "", d2: "", height: "", height2: "", radius: "",
-  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", coneBy: "height", coneBasis: "mean", coneAngle: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
+  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", coneBy: "height", coneBasis: "outside", coneAngle: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
   kind1d, profile: "", hrLength: "", kgPerM: "", paintPerM: "", od: "", pipeLength: "", unit: "pcs", unitWeight: "",
 });
 
@@ -134,6 +134,15 @@ function fromPart(part: TakeoffPartRow): { f: F; override: string | null } {
     f.shape = "Cone"; f.d1 = mmStr(g.d1); f.d2 = mmStr(g.d2); f.height = mmStr(g.height);
     f.around = str(g.around) || "1"; f.along = str(g.along) || "1";
     if (Number(f.along) > 1) f.coneBy = "levels"; // so the number of levels is shown
+    // Show what was typed, as long as it still gives the stored sizes (they may have been changed elsewhere since).
+    // Otherwise the stored sizes are shown for what they are: mean.
+    const typedCone = g.entry as Omit<ConeInput, "t"> | undefined;
+    const back = typedCone && coneMeanSizes({ ...typedCone, t: Number(f.thk) });
+    const same = (a: number, b: string) => Math.abs(a - Number(b)) < 0.01;
+    if (typedCone && back && same(back.d1, f.d1) && same(back.d2, f.d2) && same(back.h, f.height)) {
+      f.coneBy = typedCone.by; f.coneBasis = typedCone.basis; f.d1 = String(typedCone.d1); f.d2 = String(typedCone.d2);
+      if (typedCone.by === "angle") f.coneAngle = String(typedCone.v); else f.height = String(typedCone.v);
+    } else f.coneBasis = "mean";
     customFormula();
   } else if (part.partType === "PIPE") {
     f.kind1d = "PIPE"; f.od = mmStr(g.od); f.pipeLength = mmStr(g.length);
@@ -299,6 +308,10 @@ function build(f: F, tab: Tab): Built {
     if (cutIsFormula && f.shape !== "Rectangle") return { problem: "Type the cut-outs as a number (m²) — a formula works for a Rectangle only." };
     const r = shapeToPart(f.shape, nOrNull(f.thk), shapeInput(f));
     if (r.problem !== undefined) return { problem: r.problem };
+    if (f.shape === "Cone") {
+      const v = Number(f.coneBy === "angle" ? f.coneAngle : f.height);
+      r.body.geometry = { ...r.body.geometry, entry: { by: f.coneBy, basis: f.coneBasis, d1: Number(f.d1), d2: Number(f.d2), v } };
+    }
     if (f.shape === "Cone" && isSplit(coneSpec(f))) {
       const split = coneSpec(f), bad = coneSplitProblem(split);
       if (bad) return { problem: bad };
@@ -804,6 +817,12 @@ export function AddPartDialog({
                 sections={sections.library} profile={f.profile} onSection={(name) => { openOneD("profile"); setProfile(name); }}
                 onDraw={canDraw ? openDrawing : undefined}
                 onCategory={editing ? undefined : pickShape}
+                coneCards={
+                  <ConeCards
+                    startOpen={!!editing} by={f.coneBy} onFrustum={() => pickShape("Cone")}
+                    onBy={(by) => { pickShape("Cone"); setF((p) => ({ ...p, coneBy: by, along: by === "levels" ? (Number(p.along) > 1 ? p.along : "3") : "1" })); }}
+                  />
+                }
                 branchCards={
                   <div className="space-y-2">
                     <p className="text-sm font-semibold">Branches</p>
@@ -925,7 +944,7 @@ export function AddPartDialog({
             {tab === "2D" && f.shape === "Cone" && (
               <>
                 <ConeMethod
-                  by={f.coneBy} onBy={(by) => setF((p) => ({ ...p, coneBy: by, along: by === "levels" ? (Number(p.along) > 1 ? p.along : "3") : "1" }))}
+                  by={f.coneBy}
                   d1={f.d1} d2={f.d2} value={f.coneBy === "angle" ? f.coneAngle : f.height}
                   onD1={(v) => set("d1", v)} onD2={(v) => set("d2", v)} onValue={(v) => set(f.coneBy === "angle" ? "coneAngle" : "height", v)}
                 />
