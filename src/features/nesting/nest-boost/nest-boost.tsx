@@ -217,6 +217,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const [clipCount, setClipCount] = React.useState(0);
   const [arr, setArr] = React.useState({ cols: 2, rows: 1 });
   const runRef = React.useRef(0);
+  const [measureHost, setMeasureHost] = React.useState<HTMLDivElement | null>(null);
   /** Array being tried in the manual nest: its copies are on the sheet but not yet kept. */
   const previewRef = React.useRef<{ sh: Sheet; source: Item[]; added: Item[] } | null>(null);
   const [arrayNote, setArrayNote] = React.useState<string | null>(null);
@@ -2191,11 +2192,14 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
                         onArray={() => previewArray(arr.cols, arr.rows)} onArrayChange={previewArray} onArrayEnd={endArray} onAlign={alignSelected} onFill={() => addCopies("fill")}
                       />
                     )}
+                    <div className={fs === i ? "flex min-h-0 min-w-0 flex-1 flex-col" : "contents"}>
                     <div
                       ref={fs === i ? fsBoxRef : undefined}
                       className={fs === i ? "min-h-0 min-w-0 flex-1 overflow-auto rounded-lg bg-muted/60 [scrollbar-gutter:stable]" : undefined}
                     >
-                      <SheetCanvas sheet={sh} index={i} S={resS} width={fs === i ? fsWidth : width} selRef={selRef} version={version} heldIdx={held ? held.idx : null} dragRef={dragRef} multiRef={multiRef} selectMode={selectMode} fullscreen={fs === i} lotOf={lotOfPart} pointerRef={pointerRef} onChange={bump} />
+                      <SheetCanvas sheet={sh} index={i} S={resS} width={fs === i ? fsWidth : width} selRef={selRef} version={version} heldIdx={held ? held.idx : null} dragRef={dragRef} multiRef={multiRef} selectMode={selectMode} fullscreen={fs === i} barHost={fs === i ? measureHost : null} lotOf={lotOfPart} pointerRef={pointerRef} onChange={bump} />
+                    </div>
+                    {fs === i && <div ref={setMeasureHost} className="shrink-0" />}
                     </div>
                     {fs === i && (
                       <UnplacedStrip

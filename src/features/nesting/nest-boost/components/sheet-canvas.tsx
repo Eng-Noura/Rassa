@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Ruler } from "lucide-react";
 import { angleClick } from "../angle-feedback";
 import { SheetLotBadge } from "../sheet-strip";
@@ -39,6 +39,8 @@ export interface SheetCanvasProps {
   selectMode: boolean;
   /** True when the sheet is shown full screen: the parent box is then the scroll container while zoomed. */
   fullscreen?: boolean;
+  /** Where the Measure bar goes when it must stay put (outside the area that scrolls while zoomed). */
+  barHost?: HTMLElement | null;
   /** Last pointer position over any sheet, for Ctrl+V. */
   pointerRef?: React.MutableRefObject<{ sheet: Sheet; at: Pt } | null>;
   onChange: () => void;
@@ -74,7 +76,7 @@ export const MAX_SIDE_PX = 16000;
 
 export const MAX_AREA_PX = 28e6;
 
-export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, dragRef, multiRef, selectMode, fullscreen, lotOf, pointerRef, onChange }: SheetCanvasProps) {
+export function SheetCanvas({ barHost, sheet, index, S, width, selRef, version, heldIdx, dragRef, multiRef, selectMode, fullscreen, lotOf, pointerRef, onChange }: SheetCanvasProps) {
   const ref = React.useRef<HTMLCanvasElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
@@ -654,6 +656,7 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
         }}
       />
     </div>
+    {((bar) => (barHost ? createPortal(bar, barHost) : bar))(
     <div className="sticky bottom-0 z-10 flex h-7 items-center gap-3 bg-card/90 px-1 text-[11px] tabular-nums text-muted-foreground">
       <button
         type="button" onClick={toggleMeasure} aria-pressed={measureOn}
@@ -676,7 +679,8 @@ export function SheetCanvas({ sheet, index, S, width, selRef, version, heldIdx, 
       ) : (
         <span className="opacity-60">Hover a part to see its size · Alt+scroll zoom · Ctrl+click adds to selection</span>
       )}
-    </div>
+    </div>,
+    )}
     </div>
   );
 }
