@@ -78,7 +78,7 @@ export function useNestingAutosave(opts: Options) {
     setState("reloaded");
   }, [kind]);
 
-  const save = React.useCallback(async (pid: string, keepalive = false) => {
+  const saveOnce = React.useCallback(async (pid: string, keepalive: boolean) => {
     if (!pid || loadedFor.current !== pid) return;
     const data = JSON.stringify(latest.current.capture());
     if (data === lastBody.current) { dirty.current = false; return; }
@@ -125,6 +125,16 @@ export function useNestingAutosave(opts: Options) {
       if (loadedFor.current === pid) setState("error");
     }
   }, [kind, reload]);
+
+  // One save at a time: a second request sent while the first is still on its way carries the old version number, is
+  // refused as "stale" (409), and the reload that follows throws away the last edit.
+  const queue = React.useRef<Promise<void>>(Promise.resolve());
+  const save = React.useCallback((pid: string, keepalive = false) => {
+    if (keepalive) return saveOnce(pid, true); // the page or project is being left: there is no time to wait
+    const next = queue.current.then(() => saveOnce(pid, false));
+    queue.current = next.catch(() => {});
+    return next;
+  }, [saveOnce]);
 
   const flushNow = React.useCallback(async () => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
