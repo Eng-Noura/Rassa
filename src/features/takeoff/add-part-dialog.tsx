@@ -35,6 +35,8 @@ import { cleanNestShape, nestShapeFromFormula } from "./nest-shape";
 import { formFromShape } from "./shape-form";
 import type { LibraryKey } from "./shape-catalog";
 import { elbowPieces, elbowPlate, elbowProblem, type ElbowShape } from "@/lib/develop/elbow";
+import { coneMeanSizes, type ConeBasis, type ConeBy } from "@/lib/develop/cone-input";
+import { ConeMethod } from "./cone-method";
 import { CONE_MAX_ALONG, CONE_MAX_AROUND, conePieces, coneSplitProblem, isSplit, type ConeSpec } from "@/lib/develop/cone";
 import { ShapeView3D } from "./shape-view-3d";
 import { sectionMesh } from "./section-mesh";
@@ -79,7 +81,7 @@ interface F {
   /** Cone only: pieces around it and along its height ("1" = not cut). */
   around: string; along: string;
   /** cylinders: the diameter basis has no default */
-  basis: string; cutA: string; cutB: string; turn: string; seam: string;
+  basis: string; coneBy: ConeBy; coneBasis: ConeBasis; coneAngle: string; cutA: string; cutB: string; turn: string; seam: string;
   /** Rectangle only: cut it as a flat bar (1D) instead of nesting it on a sheet. */
   asBar: boolean;
   // 1D
@@ -94,7 +96,7 @@ const isSquare = (profile: string) => /^(\d+(?:\.\d*)?)x\1$/.test(profile);
 const emptyForm = (itemNo: number, shape: F["shape"] = "Rectangle", kind1d: F["kind1d"] = "HOT_ROLLED"): F => ({
   itemNo: String(itemNo), description: "", material: "", qty: "1", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "", thk: "",
   shape, length: "", width: "", a: "", b: "", angle: "90", d1: "", d2: "", height: "", height2: "", radius: "",
-  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
+  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", coneBy: "height", coneBasis: "mean", coneAngle: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
   kind1d, profile: "", hrLength: "", kgPerM: "", paintPerM: "", od: "", pipeLength: "", unit: "pcs", unitWeight: "",
 });
 
@@ -131,6 +133,7 @@ function fromPart(part: TakeoffPartRow): { f: F; override: string | null } {
   } else if (part.partType === "CONE") {
     f.shape = "Cone"; f.d1 = mmStr(g.d1); f.d2 = mmStr(g.d2); f.height = mmStr(g.height);
     f.around = str(g.around) || "1"; f.along = str(g.along) || "1";
+    if (Number(f.along) > 1) f.coneBy = "levels"; // so the number of levels is shown
     customFormula();
   } else if (part.partType === "PIPE") {
     f.kind1d = "PIPE"; f.od = mmStr(g.od); f.pipeLength = mmStr(g.length);
@@ -163,7 +166,19 @@ const NO_HOLE: ReadonlySet<F["shape"]> = new Set(["Custom", "Cone", "Cylinder", 
 
 type Built = { body: { partType: PartType; thicknessMm: number | null; geometry: Record<string, unknown>; areaFormula: string | null }; name: string } | { problem: string };
 
-function shapeInput(f: F): ShapeInput {
+/** A cone as it is unrolled: whatever way it was given, its mean diameters and vertical height. */
+function meanCone(f: F): F {
+  if (f.shape !== "Cone") return f;
+  const m = coneMeanSizes({
+    by: f.coneBy, basis: f.coneBasis, t: Number(f.thk), d1: Number(f.d1), d2: Number(f.d2),
+    v: Number(f.coneBy === "angle" ? f.coneAngle : f.height),
+  });
+  const mm = (n: number) => String(Math.round(n * 1000) / 1000);
+  return m ? { ...f, d1: mm(m.d1), d2: mm(m.d2), height: mm(m.h) } : { ...f, height: "" };
+}
+
+function shapeInput(raw: F): ShapeInput {
+  const f = meanCone(raw);
   const cut = f.cpCut;
   return {
     length: nOrNull(f.length), width: nOrNull(f.width), d1: nOrNull(f.d1), d2: nOrNull(f.d2), a: nOrNull(f.a), b: nOrNull(f.b),
@@ -175,13 +190,15 @@ function shapeInput(f: F): ShapeInput {
 }
 
 /** The cone and how it is cut (mm). An empty box means "not cut". */
-function coneSpec(f: F): ConeSpec {
+function coneSpec(raw: F): ConeSpec {
+  const f = meanCone(raw);
   const pieces = (v: string) => (v.trim() === "" ? 1 : Number(v));
   return { d1: Number(f.d1), d2: f.d2.trim() === "" ? 0 : Number(f.d2), h: Number(f.height), around: pieces(f.around), along: pieces(f.along) };
 }
 
 /** The shape drawn in the side panel (only the outline: sizes in mm). */
-function toManual(f: F): ManualShape {
+function toManual(raw: F): ManualShape {
+  const f = meanCone(raw);
   const hole = f.hasHole ? nOrNaN(f.hole) : 0;
   const mean = onMeanSurface(f.shape, nOrNull(f.thk) ?? 0, shapeInput(f));
   switch (f.shape) {
@@ -211,7 +228,10 @@ function meshOf(f: F, flat: [number, number][] | null): Face[] {
     const edges = circle.map((_, i) => miterEdges(s, (Math.PI * dm * i) / 64));
     return loft(circle.map(([x, , z], i) => [x, edges[i]!.bottom, z]), circle.map(([x, , z], i) => [x, edges[i]!.top, z]));
   }
-  if (f.shape === "Cone") return n(f.d1) && n(f.height) && n(f.d2) < n(f.d1) ? loft(ring(n(f.d1) / 2, 0), ring(n(f.d2) / 2, n(f.height))) : [];
+  if (f.shape === "Cone") {
+    const c = meanCone(f);
+    return n(c.d1) && n(c.height) && n(c.d2) < n(c.d1) ? loft(ring(n(c.d1) / 2, 0), ring(n(c.d2) / 2, n(c.height))) : [];
+  }
   if (f.shape === "Cylinder part") {
     const r = mean.radius && mean.radius > 0 ? mean.radius : 0, h = n(f.height), h2 = f.cpCut ? n(f.height2) : h;
     if (!flat || !r || !h || !h2) return [];
@@ -507,7 +527,7 @@ export function AddPartDialog({
     if (tab !== "2D") return null;
     try { return buildManualShape(toManual(f)); } catch { return null; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, f.shape, f.length, f.width, f.a, f.b, f.angle, f.d1, f.d2, f.height, f.height2, f.radius, f.cpBy, f.cpCut, f.cpValue, f.hasHole, f.hole, f.basis, f.cutA, f.cutB, f.turn, f.seam, f.thk]);
+  }, [tab, f.shape, f.length, f.width, f.a, f.b, f.angle, f.d1, f.d2, f.height, f.height2, f.radius, f.cpBy, f.cpCut, f.cpValue, f.hasHole, f.hole, f.basis, f.coneBy, f.coneBasis, f.coneAngle, f.cutA, f.cutB, f.turn, f.seam, f.thk]);
 
   async function save(keepOpen: boolean) {
     if ("problem" in built) { toast.error(built.problem); return; }
@@ -904,15 +924,24 @@ export function AddPartDialog({
             )}
             {tab === "2D" && f.shape === "Cone" && (
               <>
-                <div className="grid grid-cols-3 gap-2">
-                  <Field label="Bottom Ø (mm)"><NumInput autoFocus value={f.d1} onChange={(v) => set("d1", v)} /></Field>
-                  <Field label="Top Ø (mm)"><NumInput placeholder="0 = pointed" value={f.d2} onChange={(v) => set("d2", v)} /></Field>
-                  <Field label="Height (mm)"><NumInput value={f.height} onChange={(v) => set("height", v)} /></Field>
+                <ConeMethod
+                  by={f.coneBy} onBy={(by) => setF((p) => ({ ...p, coneBy: by, along: by === "levels" ? (Number(p.along) > 1 ? p.along : "3") : "1" }))}
+                  d1={f.d1} d2={f.d2} value={f.coneBy === "angle" ? f.coneAngle : f.height}
+                  onD1={(v) => set("d1", v)} onD2={(v) => set("d2", v)} onValue={(v) => set(f.coneBy === "angle" ? "coneAngle" : "height", v)}
+                />
+                <div className="flex flex-wrap items-center gap-3 text-sm">
+                  <span className="text-muted-foreground">These sizes are:</span>
+                  {(["inside", "mean", "outside"] as const).map((b) => (
+                    <label key={b} className="flex items-center gap-1 capitalize">
+                      <input type="radio" name="cone-basis" checked={f.coneBasis === b} onChange={() => set("coneBasis", b)} /> {b}
+                    </label>
+                  ))}
                 </div>
+                {f.coneBasis !== "mean" && !(Number(f.thk) > 0) && <p className="text-xs text-destructive">Enter the thickness: {f.coneBasis} sizes need it.</p>}
                 <p className="text-xs text-muted-foreground">The cone is worked out <b>flattened</b> (unrolled): a circle sector, or a ring sector if the top Ø is more than 0.</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <Field label="Pieces around (cuts from the apex)"><Input type="number" min={1} max={CONE_MAX_AROUND} step={1} value={f.around} onChange={(e) => set("around", e.target.value)} /></Field>
-                  <Field label="Pieces along the height (cuts round the cone)"><Input type="number" min={1} max={CONE_MAX_ALONG} step={1} value={f.along} onChange={(e) => set("along", e.target.value)} /></Field>
+                  <Field label="Radial sections (cuts from the apex)"><Input type="number" min={1} max={CONE_MAX_AROUND} step={1} value={f.around} onChange={(e) => set("around", e.target.value)} /></Field>
+                  {f.coneBy === "levels" && <Field label="Pieces along the height (cuts round the cone)"><Input type="number" min={1} max={CONE_MAX_ALONG} step={1} value={f.along} onChange={(e) => set("along", e.target.value)} /></Field>}
                 </div>
                 {bands.length > 0 && spec3d && (
                   <p className="text-xs text-muted-foreground">
