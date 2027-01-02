@@ -108,7 +108,7 @@ export function mapPartInput(input: TakeoffPartInputData) {
       const { d1, d2, height } = input.geometry;
       const props = { bottomDiameterMm: mToMm(Math.max(d1, d2)), topDiameterMm: mToMm(Math.min(d1, d2)), heightMm: mToMm(height), thicknessMm: input.thicknessMm, ...(input.geometry.entry ? {
         entryMethod: input.geometry.entry.by, entryBasis: input.geometry.entry.basis.toUpperCase() as "INSIDE" | "OUTSIDE" | "MEAN",
-        entryD1Mm: input.geometry.entry.d1, entryD2Mm: input.geometry.entry.d2, entryValue: input.geometry.entry.v, entryCut2Deg: input.geometry.entry.cut2 ?? null,
+        entryD1Mm: input.geometry.entry.d1, entryD2Mm: input.geometry.entry.d2, entryValue: input.geometry.entry.v, entryCut2Deg: input.geometry.entry.cut2 ?? null, entryOffsetMm: input.geometry.entry.off ?? null,
       } : {}) };
       const { around = 1, along = 1 } = input.geometry;
       if (!isSplit({ around, along })) return { partType: "CONE" as const, common, materialName, props };

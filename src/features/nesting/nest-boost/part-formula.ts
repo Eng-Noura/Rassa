@@ -91,7 +91,7 @@ export function formulaFromShape(s: ManualShape): ShapeFormula | null {
     }
     case "conetrunc": {
       title = "Truncated cone (flat pattern)";
-      const flat = truncatedCone({ d: s.d, angle: s.angle, h: s.h, cut: s.cut, base: s.base, basis: "mean", t: 0 });
+      const flat = truncatedCone({ d: s.d, angle: s.angle, h: s.h, cut: s.cut, base: s.base, right: s.right, off: s.off, basis: "mean", t: 0 });
       if (!flat) return null;
       base = flat.areaMm2;
       steps.push(`Area of the unrolled outline (base Ø${f(s.d)}, cone angle ${f(s.angle)}°, height ${f(s.h)}, cut ${f(s.cut)}°) = ${f0(base)} mm²`);

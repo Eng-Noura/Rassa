@@ -11,6 +11,9 @@ export interface TruncatedCone {
   cut: number;
   /** base cut, degrees: given for "Top and Base Truncated" only (the plane through the lowest rim point) */
   base?: number;
+  /** "Top by Two Planes": `cut` is the left plane, `right` the right one; they meet `off` mm right of the axis at height `h` */
+  right?: number;
+  off?: number;
   basis: ConeBasis;
   t: number;
 }
@@ -31,7 +34,7 @@ export const coneAngleOf = (d: number, apex: number) => (Math.atan(d / 2 / apex)
 const meanBase = (p: TruncatedCone, a: number) =>
   p.d + (p.basis === "mean" ? 0 : p.basis === "inside" ? 1 : -1) * p.t * (p.base === undefined ? Math.cos(a) : 1);
 
-export interface TruncatedProblem { field: "h" | "cut" | "base"; message: string }
+export interface TruncatedProblem { field: "h" | "cut" | "base" | "off"; message: string }
 
 /** Why these cuts cannot be made, and which typed size to change. Null when fine or not all typed yet. */
 export function truncatedProblem(p: TruncatedCone): TruncatedProblem | null {
@@ -45,6 +48,15 @@ export function truncatedProblem(p: TruncatedCone): TruncatedProblem | null {
   if (cut >= 90 || m * T >= 1) return { field: "cut", message: `Top cut angle must be less than ${steep}°.` };
   if (base >= 90 || m * B >= 1) return { field: "base", message: `Base cut angle must be less than ${steep}°.` };
   if (h >= H) return { field: "h", message: `Height must be less than ${down(H)} mm (the apex).` };
+  if (p.right !== undefined) {
+    const off = p.off ?? 0, Q = Math.tan((p.right * Math.PI) / 180);
+    if (!(p.right >= 0) || !Number.isFinite(off)) return null;
+    if (p.right >= 90 || m * Q >= 1) return { field: "base", message: `Right cut angle must be less than ${steep}°.` };
+    const inside = (H - h) * m; // cone radius at the height of the meeting point
+    if (Math.abs(off) >= inside) return { field: "off", message: `Offset must be less than ${down(inside)} mm each side of the axis.` };
+    const low = Math.max(T * (r + off), Q * (r - off));
+    return h > low ? null : { field: "h", message: `The cuts reach the base: height must be more than ${up(low)} mm, or make the cut angles smaller.` };
+  }
   const zb = (2 * r * B) / (1 + m * B); // height of the base cut on its high side
   const min = r * T + (1 - m * T) * zb;
   if (h > min) return null;
@@ -54,33 +66,46 @@ export function truncatedProblem(p: TruncatedCone): TruncatedProblem | null {
 }
 
 export function truncatedCone(p: TruncatedCone, segments = 180): TruncatedFlat | null {
-  const { d, angle, h, cut, base = 0, basis, t } = p;
+  const { d, angle, h, cut, base = 0, right, off = 0, basis, t } = p;
   if (!(d > 0 && angle > 0 && angle < 180 && h > 0 && cut >= 0 && cut < 90)) return null;
   if (basis !== "mean" && !(t > 0)) return null;
+  if (right !== undefined && !(right >= 0 && Number.isFinite(off))) return null;
   const a = (angle * Math.PI) / 360;
   if (truncatedProblem(p)) return null;
   const D = meanBase(p, a);
   const R = D / 2 / Math.sin(a); // slant from the apex to the base
-  const below = R * Math.cos(a) - h; // apex down to the cut, along the axis
-  const k = Math.sin(a) * Math.tan((cut * Math.PI) / 180);
-  const B = Math.tan((base * Math.PI) / 180);
-  const baseAt = R * Math.cos(a) - (D / 2) * B; // apex down to the base cut, along the axis
-  const kb = Math.sin(a) * B;
-  if (!(D > 0 && below > 0 && baseAt > 0 && Math.cos(a) > k && Math.cos(a) > kb)) return null;
+  const H = R * Math.cos(a), sin = Math.sin(a), cos = Math.cos(a);
+  const T = Math.tan((cut * Math.PI) / 180), B = Math.tan((base * Math.PI) / 180);
+  const Q = right === undefined ? 0 : Math.tan((right * Math.PI) / 180);
+  // slant from the apex to the top cut, `phi` round the cone from the middle of the pattern (the left side)
+  const top = (phi: number) => {
+    const c = Math.cos(phi);
+    if (right === undefined) return (H - h) / (cos + sin * T * c);
+    return Math.max((H - h + T * off) / (cos - T * sin * c), (H - h - Q * off) / (cos + Q * sin * c));
+  };
+  const bottom = (phi: number) => (H - (D / 2) * B) / (cos - sin * B * Math.cos(phi));
+
+  const phis = Array.from({ length: segments + 1 }, (_, i) => -Math.PI + (2 * Math.PI * i) / segments);
+  if (right !== undefined) {
+    // the two planes meet in a sharp corner: keep that exact point in the outline
+    const cl = H - h + T * off, cr = H - h - Q * off;
+    const c = (cos * (cr - cl)) / (sin * (cl * Q + cr * T));
+    if (Math.abs(c) < 1) phis.push(Math.acos(c), -Math.acos(c));
+    phis.sort((x, y) => x - y);
+  }
 
   const outer: [number, number][] = [];
   const inner: [number, number][] = [];
-  let area = 0;
-  const step = (2 * Math.PI * Math.sin(a)) / segments; // unrolled angle of one step
-  for (let i = 0; i <= segments; i++) {
-    const phi = -Math.PI + (2 * Math.PI * i) / segments; // round the cone, 0 = middle of the pattern
-    const s = below / (Math.cos(a) + k * Math.cos(phi));
-    const S = baseAt / (Math.cos(a) - kb * Math.cos(phi));
-    if (s >= S) return null; // the cuts would cross
-    const u = phi * Math.sin(a) - Math.PI / 2;
+  let area = 0, last = 0;
+  for (let i = 0; i < phis.length; i++) {
+    const phi = phis[i], s = top(phi), S = bottom(phi);
+    if (!(s > 0 && s < S)) return null;
+    const u = phi * sin - Math.PI / 2;
     outer.push([S * Math.cos(u), S * Math.sin(u)]);
     inner.push([s * Math.cos(u), s * Math.sin(u)]);
-    area += ((S * S - s * s) / 2) * step * (i === 0 || i === segments ? 0.5 : 1);
+    const ring = (S * S - s * s) / 2;
+    if (i) area += ((ring + last) / 2) * (phi - phis[i - 1]) * sin;
+    last = ring;
   }
   return { outline: [...outer, ...inner.reverse()], d: D, areaMm2: area };
 }

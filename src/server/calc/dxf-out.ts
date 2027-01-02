@@ -18,7 +18,7 @@ export function loopAsCircle(loop: DxfPt[]): { cx: number; cy: number; r: number
   return d.every((v) => Math.abs(v - r) <= r * 0.002) ? { cx, cy, r } : null;
 }
 
-export function loopsToDxf(outer: DxfPt[], holes: DxfPt[][]): string {
+export function loopsToDxf(outer: DxfPt[], holes: DxfPt[][], folds: [DxfPt, DxfPt][] = []): string {
   const minX = Math.min(...outer.map((q) => q[0]));
   const minY = Math.min(...outer.map((q) => q[1]));
   const maxX = Math.max(...outer.map((q) => q[0]));
@@ -27,7 +27,8 @@ export function loopsToDxf(outer: DxfPt[], holes: DxfPt[][]): string {
   let s = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n";
   s += `9\n$EXTMIN\n10\n0.0\n20\n0.0\n30\n0.0\n9\n$EXTMAX\n10\n${f(maxX - minX)}\n20\n${f(maxY - minY)}\n30\n0.0\n0\nENDSEC\n`;
   s += "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0\n0\nENDTAB\n";
-  s += "0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n";
+  const fold = folds.length ? "0\nLAYER\n2\nFOLD\n70\n0\n62\n3\n6\nCONTINUOUS\n" : ""; // green
+  s += `0\nTABLE\n2\nLAYER\n70\n${folds.length ? 2 : 1}\n0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n${fold}0\nENDTAB\n0\nENDSEC\n`;
   s += "0\nSECTION\n2\nENTITIES\n";
   for (const loop of [outer, ...holes]) {
     const c = loopAsCircle(loop);
@@ -39,5 +40,6 @@ export function loopsToDxf(outer: DxfPt[], holes: DxfPt[][]): string {
     for (const q of loop) s += `0\nVERTEX\n8\n0\n10\n${f(q[0] - minX)}\n20\n${f(q[1] - minY)}\n`;
     s += "0\nSEQEND\n8\n0\n";
   }
+  for (const [a, b] of folds) s += `0\nLINE\n8\nFOLD\n10\n${f(a[0] - minX)}\n20\n${f(a[1] - minY)}\n11\n${f(b[0] - minX)}\n21\n${f(b[1] - minY)}\n`;
   return s + "0\nENDSEC\n0\nEOF\n";
 }

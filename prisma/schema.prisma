@@ -517,7 +517,8 @@ model ConeProps {
   entryD1Mm        Decimal?       @db.Decimal(12, 3)
   entryD2Mm        Decimal?       @db.Decimal(12, 3)
   entryValue       Decimal?       @db.Decimal(12, 3) // height, apex height or cone angle (degrees)
-  entryCut2Deg     Decimal?       @db.Decimal(12, 3) // base cut angle of a top-and-base truncated cone
+  entryCut2Deg     Decimal?       @db.Decimal(12, 3) // second cut angle (base cut, or the right plane)
+  entryOffsetMm    Decimal?       @db.Decimal(12, 3) // two-plane cone: meeting point, right of the axis
 
   part TakeoffPart @relation(fields: [partId, partType], references: [id, partType], onDelete: Cascade)
 

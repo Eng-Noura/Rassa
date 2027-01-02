@@ -26,6 +26,7 @@
 // allocated for this row. scrapKg/scrapPct are only present once
 // buyWeightKg is set; both are null otherwise (never 0, so "no data
 // entered yet" is distinguishable from "zero scrap").
+import { isCutCone } from "@/lib/develop/cone-input";
 import { coneAngleOf, truncatedCone } from "@/lib/develop/cone-truncated";
 import { evalFormula, FormulaError } from "./formula";
 
@@ -99,11 +100,11 @@ export function buildDefaultAreaFormula(partType: PartType, geometry: Record<str
       return cutoff ? `width*length-(${cutoff})` : "width*length";
     }
     case "CONE": {
-      const entry = geometry?.entry as { by?: string; v?: number; d1?: number; d2?: number; cut2?: number } | undefined;
-      if (entry?.by === "truncated" || entry?.by === "truncated2") {
-        const two = entry.by === "truncated2";
+      const entry = geometry?.entry as { by?: string; v?: number; d1?: number; d2?: number; cut2?: number; off?: number } | undefined;
+      if (entry && isCutCone(entry.by)) {
+        const two = entry.by === "truncated2", planes = entry.by === "truncated3";
         // no closed formula for the slanted cut: the area of the unrolled outline, in m²
-        const flat = truncatedCone({ d: n(geometry?.d1) * 1000, angle: two ? coneAngleOf(n(entry.d1), n(entry.v)) : n(entry.v), base: two ? n(entry.cut2) : undefined, h: n(geometry?.height) * 1000, cut: n(entry.d2), basis: "mean", t: 0 });
+        const flat = truncatedCone({ d: n(geometry?.d1) * 1000, right: planes ? n(entry.cut2) : undefined, off: n(entry.off), angle: two || planes ? coneAngleOf(n(entry.d1), n(entry.v)) : n(entry.v), base: two ? n(entry.cut2) : undefined, h: n(geometry?.height) * 1000, cut: n(entry.d2), basis: "mean", t: 0 });
         return flat ? String(Number((flat.areaMm2 / 1e6).toFixed(6))) : "0";
       }
       // Lateral surface area of a frustum (slant height via Pythagoras).

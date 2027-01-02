@@ -64,3 +64,20 @@ describe("top and base truncated", () => {
     expect(truncatedProblem({ ...bad, h: min })).toBeNull();
   });
 });
+
+describe("top truncated by two planes", () => {
+  const p = { d: 1000, angle: coneAngleOf(1000, 800), h: 500, cut: 30, right: 30, off: 100, basis: "outside" as const, t: 20 };
+  it("matches the Plate 'n' Sheet DXF, corner points included", () => {
+    const f = truncatedCone(p, 48)!;
+    const xs = f.outline.map((q) => q[0]), ys = f.outline.map((q) => q[1]);
+    expect(f.outline).toHaveLength(102);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(1854.2227, 2);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(1014.6709, 2);
+  });
+  it("names the size to change", () => {
+    expect(truncatedProblem(p)).toBeNull();
+    expect(truncatedProblem({ ...p, off: 400 })?.field).toBe("off");
+    expect(truncatedProblem({ ...p, h: 100 })?.field).toBe("h");
+    expect(truncatedProblem({ ...p, right: 70 })?.field).toBe("base");
+  });
+});

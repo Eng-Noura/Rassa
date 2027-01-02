@@ -2,6 +2,8 @@
 // The one way to add a part to the Part List: the same "Add part by dimensions" dialog the 2D nest uses (pick a shape, type its
 // size in mm, see it drawn), plus every field the old "Add Item" form had (Item No., Side, Paint, Pos. no., Remark, the area
 // formula, cut-outs and the equation preview). The Item No. is automatic (next free number; an edited part keeps its own). The same window also edits a part. 1D (section / pipe) and Accessories use the same window with their own fields.
+import { foldLines } from "@/lib/develop/fold-lines";
+import { isCutCone } from "@/lib/develop/cone-input";
 import * as React from "react";
 import { Circle as CircleIcon, Box, Loader2, Lock, Maximize2, Minimize2, Pencil, Plus, Save, Sigma, Square, Triangle as TriangleIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -82,7 +84,7 @@ interface F {
   /** Cone only: pieces around it and along its height ("1" = not cut). */
   around: string; along: string;
   /** cylinders: the diameter basis has no default */
-  basis: string; coneBy: ConeBy; coneBasis: ConeBasis; coneAngle: string; coneCut: string; coneApex: string; coneBaseCut: string; cutA: string; cutB: string; turn: string; seam: string;
+  basis: string; coneBy: ConeBy; coneBasis: ConeBasis; coneAngle: string; coneCut: string; coneApex: string; coneBaseCut: string; coneOff: string; cutA: string; cutB: string; turn: string; seam: string;
   /** Rectangle only: cut it as a flat bar (1D) instead of nesting it on a sheet. */
   asBar: boolean;
   // 1D
@@ -97,7 +99,7 @@ const isSquare = (profile: string) => /^(\d+(?:\.\d*)?)x\1$/.test(profile);
 const emptyForm = (itemNo: number, shape: F["shape"] = "Rectangle", kind1d: F["kind1d"] = "HOT_ROLLED"): F => ({
   itemNo: String(itemNo), description: "", material: "", qty: "1", side: "EXTERNAL", paintSides: "2", posNo: "", remark: "", thk: "",
   shape, length: "", width: "", a: "", b: "", angle: "90", d1: "", d2: "", height: "", height2: "", radius: "",
-  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", coneBy: "height", coneBasis: "outside", coneAngle: "", coneCut: "", coneApex: "", coneBaseCut: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
+  cpBy: "Chord", cpCut: false, cpValue: "", hasHole: false, hole: "", cutouts: "", asBar: false, basis: "", coneBy: "height", coneBasis: "outside", coneAngle: "", coneCut: "", coneApex: "", coneBaseCut: "", coneOff: "", cutA: "", cutB: "0", turn: "0", seam: "0", around: "1", along: "1",
   kind1d, profile: "", hrLength: "", kgPerM: "", paintPerM: "", od: "", pipeLength: "", unit: "pcs", unitWeight: "",
 });
 
@@ -138,6 +140,17 @@ function fromPart(part: TakeoffPartRow): { f: F; override: string | null } {
     // Show what was typed, as long as it still gives the stored sizes (they may have been changed elsewhere since).
     // Otherwise the stored sizes are shown for what they are: mean.
     const typedCone = g.entry as Omit<ConeInput, "t"> | undefined;
+    if (typedCone?.by === "truncated3") {
+      const { cut2 = 0, off = 0 } = typedCone as { cut2?: number; off?: number };
+      const again = truncatedCone({ d: typedCone.d1, angle: coneAngleOf(typedCone.d1, typedCone.v), h: Number(f.height), cut: typedCone.d2, right: Number(cut2), off: Number(off), basis: typedCone.basis, t: Number(f.thk) });
+      const kept = !!again && Math.abs(again.d - Number(f.d1)) < 0.01;
+      f.coneBy = "truncated3"; f.coneBasis = kept ? typedCone.basis : "mean";
+      f.coneApex = String(kept ? typedCone.v : (typedCone.v * Number(f.d1)) / typedCone.d1);
+      if (kept) f.d1 = String(typedCone.d1);
+      f.coneCut = String(typedCone.d2); f.coneBaseCut = String(cut2); f.coneOff = String(off); f.d2 = "";
+      customFormula();
+      return { f, override };
+    }
     if (typedCone?.by === "truncated2") {
       const base = Number((typedCone as { cut2?: number }).cut2 ?? 0);
       const again = truncatedCone({ d: typedCone.d1, angle: coneAngleOf(typedCone.d1, typedCone.v), h: Number(f.height), cut: typedCone.d2, base, basis: typedCone.basis, t: Number(f.thk) });
@@ -198,17 +211,17 @@ type Built = { body: { partType: PartType; thicknessMm: number | null; geometry:
 
 /** The typed sizes of a truncated cone. */
 function truncatedInput(f: F) {
-  const two = f.coneBy === "truncated2";
+  const two = f.coneBy === "truncated2", planes = f.coneBy === "truncated3";
   return {
-    d: Number(f.d1), angle: two ? coneAngleOf(Number(f.d1), Number(f.coneApex)) : Number(f.coneAngle), h: Number(f.height),
-    cut: nOrNaN(f.coneCut), base: two ? nOrNaN(f.coneBaseCut) : undefined, basis: f.coneBasis, t: Number(f.thk),
+    d: Number(f.d1), angle: two || planes ? coneAngleOf(Number(f.d1), Number(f.coneApex)) : Number(f.coneAngle), h: Number(f.height),
+    cut: nOrNaN(f.coneCut), base: two ? nOrNaN(f.coneBaseCut) : undefined, right: planes ? nOrNaN(f.coneBaseCut) : undefined, off: planes ? nOrNaN(f.coneOff) : undefined, basis: f.coneBasis, t: Number(f.thk),
   };
 }
 
 /** A cone as it is unrolled: whatever way it was given, its mean diameters and vertical height. */
 function meanCone(f: F): F {
   if (f.shape !== "Cone") return f;
-  if (f.coneBy === "truncated" || f.coneBy === "truncated2") {
+  if (isCutCone(f.coneBy)) {
     const p = truncatedInput(f), flat = truncatedCone(p);
     return flat ? { ...f, d1: String(Math.round(flat.d * 1000) / 1000), d2: "0", coneAngle: String(p.angle) } : { ...f, height: "" };
   }
@@ -250,8 +263,8 @@ function toManual(raw: F): ManualShape {
     case "Triangle": return { kind: "triangle", a: nOrNaN(f.a), b: nOrNaN(f.b), angle: nOrNaN(f.angle), hole };
     case "Trapezoid": return { kind: "trapezoid", a: nOrNaN(f.a), b: nOrNaN(f.b), h: nOrNaN(f.height), hole };
     case "Circle": return { kind: "circle", d: nOrNaN(f.d1), hole };
-    case "Cone": return f.coneBy === "truncated" || f.coneBy === "truncated2"
-      ? { kind: "conetrunc", d: nOrNaN(f.d1), angle: nOrNaN(f.coneAngle), h: nOrNaN(f.height), cut: nOrNaN(f.coneCut), ...(f.coneBy === "truncated2" ? { base: nOrNaN(f.coneBaseCut) } : {}) }
+    case "Cone": return isCutCone(f.coneBy)
+      ? { kind: "conetrunc", d: nOrNaN(f.d1), angle: nOrNaN(f.coneAngle), h: nOrNaN(f.height), cut: nOrNaN(f.coneCut), ...(f.coneBy === "truncated2" ? { base: nOrNaN(f.coneBaseCut) } : {}), ...(f.coneBy === "truncated3" ? { right: nOrNaN(f.coneBaseCut), off: nOrNaN(f.coneOff) } : {}) }
       : { kind: "cone", d1: nOrNaN(f.d1), d2: f.d2.trim() === "" ? 0 : nOrNaN(f.d2), h: nOrNaN(f.height) };
     case "Cylinder": return { kind: "cylinder", d: mean.d1 ?? NaN, h: nOrNaN(f.height) };
     case "Mitred cylinder": return { kind: "miter", d: nOrNaN(f.d1), basis: f.basis as "mean", t: nOrNaN(f.thk), len: nOrNaN(f.height), a1: nOrNaN(f.cutA), a2: nOrNaN(f.cutB), turn: nOrNaN(f.turn), seam: nOrNaN(f.seam) };
@@ -275,7 +288,7 @@ function meshOf(f: F, flat: [number, number][] | null): Face[] {
   }
   if (f.shape === "Cone") {
     const c = meanCone(f);
-    if (f.coneBy === "truncated" || f.coneBy === "truncated2") {
+    if (isCutCone(f.coneBy)) {
       if (!(n(c.d1) && n(c.height))) return [];
       const a = (Number(c.coneAngle) * Math.PI) / 360, R = n(c.d1) / 2 / Math.sin(a);
       const below = R * Math.cos(a) - n(c.height), k = Math.sin(a) * Math.tan((Number(f.coneCut) * Math.PI) / 180);
@@ -286,6 +299,12 @@ function meshOf(f: F, flat: [number, number][] | null): Face[] {
         const phi = (2 * Math.PI * i) / base.length, s = at / (Math.cos(a) + slope * Math.cos(phi));
         return [s * Math.sin(a) * Math.cos(phi), (R - s) * Math.cos(a), s * Math.sin(a) * Math.sin(phi)] as (typeof base)[number];
       });
+      if (f.coneBy === "truncated3") {
+        const T = Math.tan((Number(f.coneCut) * Math.PI) / 180), Q = Math.tan((Number(f.coneBaseCut) * Math.PI) / 180), o = Number(f.coneOff);
+        const left = cutRing(below + T * o, -T * Math.sin(a)), right = cutRing(below - Q * o, Q * Math.sin(a));
+        // on each generator the lower of the two planes (farther from the apex) makes the cut
+        return loft(cutRing(baseAt, -kb), left.map((q, i) => (q[1] < right[i][1] ? q : right[i])));
+      }
       return loft(cutRing(baseAt, -kb), cutRing(below, k));
     }
     return n(c.d1) && n(c.height) && n(c.d2) < n(c.d1) ? loft(ring(n(c.d1) / 2, 0), ring(n(c.d2) / 2, n(c.height))) : [];
@@ -355,15 +374,15 @@ function build(f: F, tab: Tab): Built {
       return { body: { partType: "PLATE", thicknessMm: thk, geometry: { width: m(wid), length: m(len), cutoffFormula: cutRaw || null }, areaFormula: null }, name };
     }
     if (cutIsFormula && f.shape !== "Rectangle") return { problem: "Type the cut-outs as a number (m²) — a formula works for a Rectangle only." };
-    if (f.shape === "Cone" && (f.coneBy === "truncated" || f.coneBy === "truncated2")) {
-      const two = f.coneBy === "truncated2";
+    if (f.shape === "Cone" && (isCutCone(f.coneBy))) {
+      const two = f.coneBy === "truncated2", planes = f.coneBy === "truncated3";
       const thk = nOrNull(f.thk), c = meanCone(f);
       if (!(thk && thk > 0)) return { problem: "Thk missing" };
       const bad = truncatedProblem(truncatedInput(f));
       if (bad) return { problem: bad.message };
       const geo = buildManualShape(toManual(f));
       if ("error" in geo) return { problem: geo.error };
-      const entry = { by: f.coneBy, basis: f.coneBasis, d1: Number(f.d1), d2: Number(f.coneCut), v: Number(two ? f.coneApex : f.coneAngle), ...(two ? { cut2: Number(f.coneBaseCut) } : {}) };
+      const entry = { by: f.coneBy, basis: f.coneBasis, d1: Number(f.d1), d2: Number(f.coneCut), v: Number(two || planes ? f.coneApex : f.coneAngle), ...(two || planes ? { cut2: Number(f.coneBaseCut) } : {}), ...(planes ? { off: Number(f.coneOff) } : {}) };
       return { body: { partType: "CONE", thicknessMm: thk, geometry: { d1: m(Number(c.d1)), d2: 0, height: m(Number(f.height)), entry }, areaFormula: null }, name };
     }
     const r = shapeToPart(f.shape, nOrNull(f.thk), shapeInput(f));
@@ -600,7 +619,21 @@ export function AddPartDialog({
     if (tab !== "2D") return null;
     try { return buildManualShape(toManual(f)); } catch { return null; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, f.shape, f.length, f.width, f.a, f.b, f.angle, f.d1, f.d2, f.height, f.height2, f.radius, f.cpBy, f.cpCut, f.cpValue, f.hasHole, f.hole, f.basis, f.coneBy, f.coneBasis, f.coneAngle, f.coneCut, f.coneApex, f.coneBaseCut, f.cutA, f.cutB, f.turn, f.seam, f.thk]);
+  }, [tab, f.shape, f.length, f.width, f.a, f.b, f.angle, f.d1, f.d2, f.height, f.height2, f.radius, f.cpBy, f.cpCut, f.cpValue, f.hasHole, f.hole, f.basis, f.coneBy, f.coneBasis, f.coneAngle, f.coneCut, f.coneApex, f.coneBaseCut, f.coneOff, f.cutA, f.cutB, f.turn, f.seam, f.thk]);
+
+  const [folds, setFolds] = React.useState(false);
+  const [foldCount, setFoldCount] = React.useState("24");
+  // the flat pattern as a file: what is on screen, whether or not it was saved
+  function downloadDxf() {
+    if (!geo || "error" in geo) return;
+    const lines = folds && geo.apex ? foldLines(geo.outer, geo.apex, Math.min(360, Math.round(Number(foldCount)))) : [];
+    const url = URL.createObjectURL(new Blob([loopsToDxf(geo.outer, geo.holes, lines)], { type: "application/dxf" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(f.description.trim() || ("name" in built ? built.name : "unfold")).replace(/[\\/:*?"<>|]+/g, "-")}.dxf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function save(keepOpen: boolean) {
     if ("problem" in built) { toast.error(built.problem); return; }
@@ -880,7 +913,7 @@ export function AddPartDialog({
                 coneCards={
                   <ConeCards
                     startOpen={!!editing} by={f.coneBy} onFrustum={() => pickShape("Cone")}
-                    onBy={(by) => { pickShape("Cone"); setF((p) => ({ ...p, coneBy: by, ...(by === "truncated" || by === "truncated2" ? { around: "1" } : {}), along: by === "levels" ? (Number(p.along) > 1 ? p.along : "3") : "1" })); }}
+                    onBy={(by) => { pickShape("Cone"); setF((p) => ({ ...p, coneBy: by, ...(isCutCone(by) ? { around: "1" } : {}), along: by === "levels" ? (Number(p.along) > 1 ? p.along : "3") : "1" })); }}
                   />
                 }
                 branchCards={
@@ -1006,7 +1039,8 @@ export function AddPartDialog({
                 <ConeMethod
                   cut={f.coneCut} angle={f.coneAngle} onCut={(v) => set("coneCut", v)} onAngle={(v) => set("coneAngle", v)}
                   apex={f.coneApex} baseCut={f.coneBaseCut} onApex={(v) => set("coneApex", v)} onBaseCut={(v) => set("coneBaseCut", v)}
-                  bad={f.coneBy === "truncated" || f.coneBy === "truncated2" ? truncatedProblem(truncatedInput(f)) : null}
+                  off={f.coneOff} onOff={(v) => set("coneOff", v)}
+                  bad={isCutCone(f.coneBy) ? truncatedProblem(truncatedInput(f)) : null}
                   by={f.coneBy}
                   d1={f.d1} d2={f.d2} value={f.coneBy === "angle" ? f.coneAngle : f.height}
                   onD1={(v) => set("d1", v)} onD2={(v) => set("d2", v)} onValue={(v) => set(f.coneBy === "angle" ? "coneAngle" : "height", v)}
@@ -1020,8 +1054,8 @@ export function AddPartDialog({
                   ))}
                 </div>
                 {f.coneBasis !== "mean" && !(Number(f.thk) > 0) && <p className="text-xs text-destructive">Enter the thickness: {f.coneBasis} sizes need it.</p>}
-                <p className="text-xs text-muted-foreground">The cone is worked out <b>flattened</b> (unrolled): {f.coneBy === "truncated" ? "the top edge is a curve, from the slanted cut." : f.coneBy === "truncated2" ? "both edges are curves, from the slanted cuts." : "a circle sector, or a ring sector if the top Ø is more than 0."}</p>
-                {f.coneBy !== "truncated" && f.coneBy !== "truncated2" && <div className="grid grid-cols-2 gap-2">
+                <p className="text-xs text-muted-foreground">The cone is worked out <b>flattened</b> (unrolled): {f.coneBy === "truncated" ? "the top edge is a curve, from the slanted cut." : f.coneBy === "truncated2" ? "both edges are curves, from the slanted cuts." : f.coneBy === "truncated3" ? "the top edge has two curves that meet in a corner." : "a circle sector, or a ring sector if the top Ø is more than 0."}</p>
+                {!isCutCone(f.coneBy) && <div className="grid grid-cols-2 gap-2">
                   <Field label="Radial sections (cuts from the apex)"><Input type="number" min={1} max={CONE_MAX_AROUND} step={1} value={f.around} onChange={(e) => set("around", e.target.value)} /></Field>
                   {f.coneBy === "levels" && <Field label="Pieces along the height (cuts round the cone)"><Input type="number" min={1} max={CONE_MAX_ALONG} step={1} value={f.along} onChange={(e) => set("along", e.target.value)} /></Field>}
                 </div>}
@@ -1310,6 +1344,13 @@ export function AddPartDialog({
                   <Button type="button" variant="secondary" onClick={() => setTemplateName(null)}>Close</Button>
                 </>
               )}
+            </div>
+          )}
+          {tab === "2D" && !showElbow && !showBranch && f.shape !== "Custom" && geo && !("error" in geo) && !(Number(f.around) > 1 || Number(f.along) > 1) && (
+            <div className="flex items-center gap-2 text-sm">
+              {geo.apex && <label className="flex items-center gap-1"><input type="checkbox" checked={folds} onChange={(e) => setFolds(e.target.checked)} /> Fold lines</label>}
+              {geo.apex && folds && <Input type="number" min={2} max={360} className="w-20" aria-label="Number of sections" title="Number of sections" value={foldCount} onChange={(e) => setFoldCount(e.target.value)} />}
+              <Button type="button" variant="outline" onClick={downloadDxf}>Download DXF</Button>
             </div>
           )}
           <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>

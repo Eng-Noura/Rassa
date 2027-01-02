@@ -892,7 +892,7 @@ export type ManualShape =
    */
   | { kind: "cone"; d1: number; d2: number; h: number; hole?: number }
   /** A cone with its top cut by a tilted plane (see lib/develop/cone-truncated); `d` is the mean base diameter. */
-  | { kind: "conetrunc"; d: number; angle: number; h: number; cut: number; base?: number; hole?: number }
+  | { kind: "conetrunc"; d: number; angle: number; h: number; cut: number; base?: number; right?: number; off?: number; hole?: number }
   /**
    * A cylinder (pipe / shell) given by its diameter `d` and its height `h`. The part is the FLAT PATTERN (the cylinder
    * unrolled): a rectangle π·d long and `h` wide. Type the mean (neutral-line) diameter when the thickness matters.
@@ -914,6 +914,8 @@ export type ManualShape =
   | { kind: "cylpart"; r: number; h: number; h2?: number; by: "angle" | "arc" | "chord" | "slope"; v: number; hole?: number };
 
 export interface ManualGeometry {
+  /** cones only: the apex in the flat pattern, which the fold lines point to */
+  apex?: Pt;
   outer: Pt[];
   holes: Pt[][];
   w: number;
@@ -1097,6 +1099,7 @@ export function buildManualShape(s: ManualShape): ManualGeometry | { error: stri
     const cxs = cone.map((q) => q[0]);
     const cys = cone.map((q) => q[1]);
     return {
+      apex: [-x0, -y0] as Pt, // the cone’s apex in the flat pattern, for its fold lines
       outer: cone,
       holes: [],
       w: Math.max(...cxs) - Math.min(...cxs),
@@ -1106,12 +1109,13 @@ export function buildManualShape(s: ManualShape): ManualGeometry | { error: stri
     };
   } else if (s.kind === "conetrunc") {
     if (hole) return { error: "A cone has no hole option — untick the hole." };
-    const f = truncatedCone({ d: s.d, angle: s.angle, h: s.h, cut: s.cut, base: s.base, basis: "mean", t: 0 });
+    const f = truncatedCone({ d: s.d, angle: s.angle, h: s.h, cut: s.cut, base: s.base, right: s.right, off: s.off, basis: "mean", t: 0 });
     if (!f) return { error: "Check the base diameter, cone angle, height and cut angle: the cut must stay between the apex and the base." };
     const x0 = Math.min(...f.outline.map((q) => q[0]));
     const y0 = Math.min(...f.outline.map((q) => q[1]));
     const cone = f.outline.map((q) => [q[0] - x0, q[1] - y0] as Pt);
     return {
+      apex: [-x0, -y0] as Pt, // the cone’s apex in the flat pattern, for its fold lines
       outer: cone,
       holes: [],
       w: Math.max(...cone.map((q) => q[0])),
@@ -1200,7 +1204,7 @@ export function manualPartName(s: ManualShape): string {
   if (s.kind === "cylinder") return `Cylinder flat Ø${fmtMm(s.d)}×${fmtMm(s.h)}`;
   if (s.kind === "miter") return `Cut cylinder Ø${fmtMm(s.d)} L${fmtMm(s.len)} ${fmtMm(s.a1)}°/${fmtMm(s.a2)}°`;
   if (s.kind === "arc") return `Arc R${fmtMm(s.r)} W${fmtMm(s.w)} ${fmtMm(s.angle)}°`;
-  if (s.kind === "conetrunc") return `Truncated cone Ø${fmtMm(s.d)} ${fmtMm(s.angle)}°×${fmtMm(s.h)} cut ${fmtMm(s.cut)}°${s.base === undefined ? "" : ` / base ${fmtMm(s.base)}°`}`;
+  if (s.kind === "conetrunc") return `Truncated cone Ø${fmtMm(s.d)} ${fmtMm(s.angle)}°×${fmtMm(s.h)} cut ${fmtMm(s.cut)}°${s.base === undefined ? "" : ` / base ${fmtMm(s.base)}°`}${s.right === undefined ? "" : ` / ${fmtMm(s.right)}° off ${fmtMm(s.off ?? 0)}`}`;
   if (s.kind === "cone") return `Cone flat Ø${fmtMm(s.d1)}${s.d2 > 0 ? `/Ø${fmtMm(s.d2)}` : ""}×${fmtMm(s.h)}`;
   if (s.kind === "trapezoid") return `Trapezoid ${fmtMm(s.a)}/${fmtMm(s.b)}×${fmtMm(s.h)}${s.right ? " right" : ""}${hole}`;
   return `Triangle ${fmtMm(s.a)}-${fmtMm(s.b)} ${fmtMm(s.angle)}°${hole}`;

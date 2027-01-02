@@ -1,3 +1,4 @@
+import { isCutCone } from "@/lib/develop/cone-input";
 import { z } from "zod";
 
 const givenSize = z.object({ v: z.number().positive(), basis: z.enum(["inside", "outside", "mean"]), t: z.number().positive() }).optional();
@@ -73,13 +74,14 @@ const coneSchema = z.object({
     along: z.number().int().min(1).max(20).optional(),
     // what was typed (mm, or degrees for the cone angle); d1 / d2 / height above are the mean-surface result
     entry: z.object({
-      by: z.enum(["height", "apex", "angle", "levels", "truncated", "truncated2"]), basis: z.enum(["inside", "mean", "outside"]),
+      by: z.enum(["height", "apex", "angle", "levels", "truncated", "truncated2", "truncated3"]), basis: z.enum(["inside", "mean", "outside"]),
       d1: z.number().positive(), d2: z.number().min(0), v: z.number().positive(),
-      cut2: z.number().min(0).nullish(), // base cut angle (truncated2)
+      cut2: z.number().min(0).nullish(), // second angle: base cut (truncated2), right plane (truncated3)
+      off: z.number().nullish(), // where the two planes meet, right of the axis (truncated3)
     }).nullish(),
   }).superRefine((g, ctx) => {
     // only a truncated cone keeps no top diameter (its top is the slanted cut); it is not split into pieces
-    if (g.entry?.by !== "truncated" && g.entry?.by !== "truncated2") {
+    if (!isCutCone(g.entry?.by)) {
       if (!(g.d2 > 0)) ctx.addIssue({ code: "custom", path: ["d2"], message: "D2 is required" });
     } else if ((g.around ?? 1) > 1 || (g.along ?? 1) > 1) ctx.addIssue({ code: "custom", path: ["around"], message: "A truncated cone cannot be split yet" });
   }),
