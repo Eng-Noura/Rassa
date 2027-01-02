@@ -37,8 +37,6 @@ export function BillingView() {
   const pending = !!waiting;
   return (
     <div className="relative min-h-full">
-      {/* the steel frame behind the page, faded into the corner */}
-      <div aria-hidden className="pointer-events-none absolute -bottom-6 right-0 h-[60%] w-[55%] bg-[url('/sidebar-bg.webp')] bg-cover bg-bottom opacity-[0.12] mix-blend-multiply [mask-image:linear-gradient(to_top_left,black_35%,transparent_75%)]" />
       <div className="relative mx-auto max-w-5xl space-y-4">
       <section className="flex flex-col items-center gap-6 rounded-3xl border border-border bg-card/90 p-6 shadow-lg shadow-primary/5 md:flex-row md:gap-10 md:p-8">
         <div className="flex shrink-0 items-center justify-center rounded-full bg-primary/[0.06] p-4 md:w-72">
