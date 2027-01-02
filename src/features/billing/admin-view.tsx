@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { BillingDashboard } from "./dashboard";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,6 +44,7 @@ export function BillingAdminView() {
           </div>
         </div>
       </section>
+      <BillingDashboard />
       <div className="grid items-start gap-4 lg:grid-cols-2">
       <Card id="payments" className="lg:order-2">
         <CardHeader><CardTitle className="text-base">Payments to confirm ({payments.length})</CardTitle></CardHeader>
