@@ -87,6 +87,16 @@ export function useNestImport({
       for (let i = 0; i < touched.length; i++) touched[i] = applied.merged.get(touched[i]) ?? touched[i];
       text += `${applied.edited} row(s) edited in the review popup (thickness / material / quantity).\n`;
     }
+    // a part without a thickness is not added at all
+    const old = new Set(groupsRef.current.map((g) => g.id));
+    const noThk = new Set(gs.filter((g) => !old.has(g.id) && !(g.th > 0)).map((g) => g.id));
+    if (noThk.size) {
+      gs = gs.filter((g) => !noThk.has(g.id));
+      for (let i = touched.length - 1; i >= 0; i--) if (noThk.has(touched[i])) touched.splice(i, 1);
+      total = Math.max(0, total - noThk.size);
+      text += `${noThk.size} part(s) NOT added: no thickness. Import again and type it in the review popup.\n`;
+      toast.error(`${noThk.size} part(s) were not added — they have no thickness`, { duration: 12000 });
+    }
     setG(gs);
     const bad = parsedFiles.filter((x) => x.r.unclosed.length);
     for (const { f, r } of bad) text += unclosedWarning(f.name, r.unclosed.length);
@@ -120,6 +130,10 @@ export function useNestImport({
     if (!pn) return;
     const { f, r, nest } = pn;
     const th = Math.max(0, Number(pn.th.replace(",", ".")) || 0);
+    if (!th) {
+      toast.error("Enter the thickness — parts without one are not added");
+      return;
+    }
     const material = pn.material.trim();
     const nestMode = await askImportMode(groupsRef.current.length);
     if (nestMode === null) return; // cancelled: the nest popup stays open

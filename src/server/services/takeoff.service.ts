@@ -109,7 +109,7 @@ export async function createPart(input: TakeoffPartInputData, userId: string, ke
   return part;
 }
 
-export async function updatePart(id: string, input: TakeoffPartInputData, userId: string) {
+export async function updatePart(id: string, input: TakeoffPartInputData, userId: string, opts: { keepNests?: boolean } = {}) {
   const row = await prisma.takeoffPart.findUnique({ where: { id }, include: PART_INCLUDE });
   if (!row) throw new Error("NOT_FOUND");
   const existing = toLegacyPart(row);
@@ -171,7 +171,7 @@ export async function updatePart(id: string, input: TakeoffPartInputData, userId
   if (changes.length) {
     await logActivity({ userId, action: "UPDATE", entity: "TAKEOFF_PART", entityId: id, projectId, detail: `"${part.description}": ${changes.join(", ")}` });
   }
-  if (changes.length) await resetNests(projectId, userId);
+  if (changes.length && !opts.keepNests) await resetNests(projectId, userId);
   return { ...part, dxfRemoved };
 }
 

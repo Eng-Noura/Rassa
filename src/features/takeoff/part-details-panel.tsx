@@ -116,8 +116,10 @@ function Dimensions({ part }: { part: TakeoffPartRow }) {
 }
 
 export function PartDetailsPanel({
-  open, onClose, row, look, canCreate, canDelete, nestable, uploading, onEdit, onDelete, onHistory, onSendToNesting, onUploadDxf, onRemoveDxf,
+  open, onClose, row, look, canCreate, canDelete, nestable, uploading, onEdit, onDelete, onHistory, onSendToNesting, onUploadDxf, onRemoveDxf, popup,
 }: {
+  /** shown centred over the page (2D Nesting) instead of docked at the side */
+  popup?: boolean;
   open: boolean;
   onClose: () => void;
   row: PartListRow | null;
@@ -146,7 +148,7 @@ export function PartDetailsPanel({
   const showsArea = !!part && part.partType !== "ACCESSORY" && part.partType !== "HOT_ROLLED";
   const dxf = part?.dxf ?? null;
 
-  return (
+  const panel = (
     <aside
       role="complementary"
       aria-label="Part details"
@@ -154,7 +156,8 @@ export function PartDetailsPanel({
       aria-hidden={!open}
       inert={!open}
       className={cn(
-        "fixed bottom-3 right-3 top-[4.75rem] z-40 flex w-[24rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl",
+        "z-40 flex w-[24rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl",
+        popup ? "h-[85vh] w-[34rem]" : "fixed bottom-3 right-3 top-[4.75rem]",
         "transition-[transform,opacity,visibility] duration-300 ease-out motion-reduce:transition-none",
         open ? "visible translate-x-0 opacity-100" : "invisible translate-x-[calc(100%+1.5rem)] opacity-0",
       )}
@@ -292,5 +295,11 @@ export function PartDetailsPanel({
         </>
       )}
     </aside>
+  );
+  if (!popup) return panel;
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-3" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      {panel}
+    </div>
   );
 }

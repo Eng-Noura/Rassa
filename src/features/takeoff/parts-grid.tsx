@@ -2,7 +2,7 @@
 import { deletePartsInOrder } from "./delete-parts";
 import { isNestable, nestKindOf } from "@/features/nesting/part-routing";
 import * as React from "react";
-import {
+import { Copy,
   Pencil, Trash2, MoreVertical, History, Plus, Upload, FileCheck2, FileX2, Loader2, Download, TriangleAlert, Layers, FileUp,
   FileSpreadsheet, ListTree, Target, ClipboardList, Eye, ChevronDown, Bolt, Ruler,
 } from "lucide-react";
@@ -29,6 +29,7 @@ import { SCOPE_KINDS, type ImportPlan, type ImportScope, type PartKind } from ".
 import { PartTable } from "./part-table";
 import { PartTableToolbar } from "./part-table-toolbar";
 import { PartDetailsPanel } from "./part-details-panel";
+import { duplicatePartRow } from "./duplicate-part";
 import { usePersistentState } from "./use-persistent-state";
 import { filtersActive, type PartFilters } from "./part-filters";
 import {
@@ -209,6 +210,32 @@ export function PartsGrid({
   };
   const nextItemNoOf = (drawingId: string) => (drawingById.get(drawingId)?.parts.reduce((max, p) => Math.max(max, p.itemNo), 0) ?? 0) + 1;
 
+  /** A copy of the part; when the original is in the 2D / 1D nest, the copy is queued for it too. */
+  async function duplicate(row: PartListRow) {
+    const id = await duplicatePartRow(row.part, row.drawingId, nextItemNoOf(row.drawingId));
+    if (!id) { toast.error("The part could not be duplicated"); return; }
+    for (const [kind, key] of [["2D", "groups"], ["1D", "pieces"]] as const) {
+      const ws = await fetch(`/api/nesting/workspace?projectId=${projectId}&kind=${kind}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if ((ws?.data?.[key] as { partId?: string }[] | undefined)?.some((x) => x.partId === row.part.id)) queueForNesting([id], kind);
+    }
+    toast.success("Part duplicated");
+    onChanged();
+  }
+
+  // parts already in a nest are not offered "Send to Nesting" again (Clear / Replace there brings the button back)
+  const [inNest, setInNest] = React.useState<Set<string>>(new Set());
+  React.useEffect(() => {
+    let stale = false;
+    void Promise.all((["2D", "1D"] as const).map((kind) =>
+      fetch(`/api/nesting/workspace?projectId=${projectId}&kind=${kind}`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((ws) => ((ws?.data?.[kind === "2D" ? "groups" : "pieces"] ?? []) as { partId?: string }[]).flatMap((x) => (x.partId ? [x.partId] : [])))
+        .catch(() => [] as string[]),
+    )).then((ids) => { if (!stale) setInNest(new Set(ids.flat())); });
+    return () => { stale = true; };
+  }, [projectId, drawings]);
+  const canSend = (p: TakeoffPartRow) => isNestable(p) && !inNest.has(p.id);
+
   const openAdd = (drawingId: string) => setForm({ open: true, editing: null, drawingId });
   const openEdit = (row: PartListRow) => setForm({ open: true, editing: row.part, drawingId: row.drawingId });
 
@@ -283,7 +310,7 @@ export function PartsGrid({
   const { queueForNesting } = useTakeoffProject();
   // Plates go to the 2D tool (need a valid DXF); every other type goes to 1D.
   function sendToNesting(ids: string[]) {
-    const chosen = ids.map((id) => byId.get(id)?.part).filter((p): p is TakeoffPartRow => !!p && isNestable(p));
+    const chosen = ids.map((id) => byId.get(id)?.part).filter((p): p is TakeoffPartRow => !!p && canSend(p));
     const ids2D = chosen.filter((p) => nestKindOf(p.partType, p.geometry) === "2D").map((p) => p.id);
     const ids1D = chosen.filter((p) => nestKindOf(p.partType, p.geometry) === "1D").map((p) => p.id);
     if (ids2D.length) queueForNesting(ids2D, "2D");
@@ -294,8 +321,8 @@ export function PartsGrid({
     // only bars / pipes / profiles were sent: open the 1D workspace, otherwise the 2D one
     router.push(ids1D.length && !ids2D.length ? "/takeoff/nesting?view=1d" : "/takeoff/nesting");
   }
-  const nestableHere = rows.filter((r) => isNestable(r.part)).map((r) => r.part.id);
-  const selectedNestable = selectedIds.filter((id) => { const p = byId.get(id)?.part; return !!p && isNestable(p); });
+  const nestableHere = rows.filter((r) => canSend(r.part)).map((r) => r.part.id);
+  const selectedNestable = selectedIds.filter((id) => { const p = byId.get(id)?.part; return !!p && canSend(p); });
 
   const totals = totalsOf(rows);
   const noun = TABS.find((t) => t.id === tab)?.noun ?? "parts";
@@ -320,8 +347,9 @@ export function PartsGrid({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setDetail({ id: part.id, open: true })}><Eye className="h-3.5 w-3.5" /> View details &amp; equation</DropdownMenuItem>
+              {canCreate && <DropdownMenuItem onSelect={() => void duplicate(row)}><Copy className="h-3.5 w-3.5" /> Duplicate</DropdownMenuItem>}
               {canCreate && <DropdownMenuItem onSelect={() => openEdit(row)}><Pencil className="h-3.5 w-3.5" /> Edit item</DropdownMenuItem>}
-              {isNestable(part) && (
+              {canSend(part) && (
                 <DropdownMenuItem onSelect={() => sendToNesting([part.id])}><Layers className="h-3.5 w-3.5" /> Send to Nesting</DropdownMenuItem>
               )}
               <DropdownMenuItem onSelect={() => setHistoryPart({ id: part.id, description: part.description })}>
@@ -527,7 +555,7 @@ export function PartsGrid({
         look={look}
         canCreate={canCreate}
         canDelete={canDelete}
-        nestable={!!detailRow && isNestable(detailRow.part)}
+        nestable={!!detailRow && canSend(detailRow.part)}
         uploading={!!detailRow && uploadingId === detailRow.part.id}
         onEdit={openEdit}
         onDelete={(r) => setDeletingId(r.part.id)}

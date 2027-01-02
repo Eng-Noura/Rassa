@@ -33,6 +33,10 @@ export function useManualPart({ groupsRef, counters, setG, setMsg, flashRows }: 
       toast.error(mfGeo.error);
       return;
     }
+    if (!(Number(mf.th) > 0)) {
+      toast.error("Enter the thickness — a part without one is not added");
+      return;
+    }
     const r = addManualPart(
       groupsRef.current,
       mfShape,

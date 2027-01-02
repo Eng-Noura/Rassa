@@ -152,7 +152,7 @@ export function ManualPartDialog({ manual }: { manual: ManualPartState }) {
             )}
 
             <div className="grid grid-cols-3 gap-2">
-              <Field label="Thickness (mm)"><Input type="number" min={0} step="any" inputMode="decimal" value={mf.th} onChange={(e) => setMf({ ...mf, th: e.target.value })} /></Field>
+              <Field label="Thickness (mm)"><Input type="number" min={0} step="any" inputMode="decimal" aria-invalid={!(Number(mf.th) > 0)} className={Number(mf.th) > 0 ? undefined : "border-destructive"} value={mf.th} onChange={(e) => setMf({ ...mf, th: e.target.value })} /></Field>
               <Field label="Material"><Input type="text" placeholder="e.g. S235" value={mf.material} onChange={(e) => setMf({ ...mf, material: e.target.value })} /></Field>
               <Field label="Quantity"><Input type="number" min={1} step={1} value={mf.qty} onChange={(e) => setMf({ ...mf, qty: e.target.value })} /></Field>
             </div>

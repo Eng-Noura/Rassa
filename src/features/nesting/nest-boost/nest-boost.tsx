@@ -20,6 +20,8 @@ import { canRedo, canUndo, record, redo, resetHistory, undo, type NestHistory } 
 import { cloneResult, SavedNestsCard, type NestCfg, type SavedNest } from "./saved-nests";
 import { SheetLotBadge, SheetStrip } from "./sheet-strip";
 import { PartDetailsDialog } from "./part-details-dialog";
+import { NestPartPopup } from "./nest-part-popup";
+import { useAdoptNestParts } from "./use-adopt-nest-parts";
 import { remnantLines } from "./remnants";
 import { buildMaterialRequests, toMaterialPayload, type MaterialRequestLine, type RequestUnit } from "./material-requests";
 import { EmptyPanel, KpiTile, PaneTabs, Panel, stepStates, WorkflowStepper, WorkspaceHeader, type WorkflowStep } from "../ui/workspace-ui";
@@ -141,6 +143,7 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const [pendingRemove, setPendingRemove] = React.useState<number[] | null>(null);
   // "Details" popup of a part row (size / area / weight and how they are calculated)
   const [detailsId, setDetailsId] = React.useState<number | null>(null);
+  const [detailsPart, setDetailsPart] = React.useState<string | null>(null);
   // "Send to Materials": the sheets this nest needs (scrap included), shown for review before they are sent
   const [matLines, setMatLines] = React.useState<MaterialRequestLine[] | null>(null);
   const [matUnit, setMatUnit] = React.useState<RequestUnit>("sheet");
@@ -1594,6 +1597,13 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
   const checkedVis = visible.filter((g) => checked.has(g.id)).map((g) => g.id);
 
   const editPart = useEditLinkedPart(workspaceId, autosaveRef);
+  // parts made here are added to the Part List, so both show the same parts
+  useAdoptNestParts({
+    projectId: workspaceId,
+    groups,
+    ready: () => !!autosaveRef.current?.isLoaded(),
+    link: (id, patch) => setG(groupsRef.current.map((x) => (x.id === id ? { ...x, ...patch } : x))),
+  });
   /** A row from the Part List is not edited here: its values open the Part List's own edit dialog. */
   const isLinked = (g: Group) => !!g.partId;
   const linkedValue = (g: Group, v: React.ReactNode) => (
@@ -1684,7 +1694,11 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuItem onSelect={() => setDetailsId(g.id)}>
+          <DropdownMenuItem onSelect={() => {
+            // a piece of a segmented part shows its original, where it can be edited
+            const id = g.partId ?? groups.find((x) => x.seg?.role === "parent" && x.seg.childIds?.includes(g.id))?.partId;
+            if (id) setDetailsPart(id); else setDetailsId(g.id);
+          }}>
             <Info /> Details
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -2742,6 +2756,9 @@ export function NestBoost({ active = true }: { active?: boolean } = {}) {
       })()}
 
       {editPart.dialog}
+      {detailsPart && (
+        <NestPartPopup projectId={workspaceId} partId={detailsPart} onClose={() => setDetailsPart(null)} onEdit={editPart.open} onChanged={() => void autosaveRef.current?.refresh()} />
+      )}
 
       <ConfirmDialog
         open={!!pendingRemove}

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applyNestEdits } from "@/server/services/nest-edits.service";
 import { requirePermission } from "@/server/api/guard";
 import { prisma } from "@/server/db/client";
 import { requireProjectEdit, requireOwner } from "@/server/api/project-guard";
@@ -46,6 +47,7 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "STALE", version: saved.version, by: by?.name ?? null, byMe: saved.updatedById === userId, at: saved.updatedAt }, { status: 409 });
   }
 
-  // Two-way sync between the nest and the Part List is not ported to the new tables yet.
-  return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, version: saved.version, stale: dropped, deleted: 0, blocked: 0, updated: 0 });
+  // what was typed in the 2D nest table goes to the Part List too (removals there already call the parts API)
+  const wrote = kind === "2D" ? await applyNestEdits(projectId, data, userId) : false;
+  return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, version: saved.version, stale: dropped || wrote, deleted: 0, blocked: 0, updated: 0 });
 }
