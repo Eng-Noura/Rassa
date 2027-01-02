@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { truncatedCone, type TruncatedCone } from "./cone-truncated";
+import { coneAngleOf, truncatedCone, truncatedProblem, type TruncatedCone } from "./cone-truncated";
 import { buildDefaultAreaFormula } from "@/server/calc/takeoff";
 import { nestShapeOf } from "@/features/nesting/part-routing";
 import { buildManualShape } from "@/features/nesting/nest-boost/engine";
@@ -38,5 +38,29 @@ describe("truncated cone in the Part List", () => {
     const shape = nestShapeOf({ partType: "CONE", geometry })!;
     const built = buildManualShape(shape);
     expect("error" in built ? 0 : built.w).toBeCloseTo(1965.359, 1);
+  });
+});
+
+describe("top and base truncated", () => {
+  const p = { d: 1000, angle: coneAngleOf(1000, 800), h: 400, cut: 20, base: 15, basis: "outside" as const, t: 20 };
+  it("matches the Plate 'n' Sheet DXF", () => {
+    const f = truncatedCone(p, 48)!;
+    const xs = f.outline.map((q) => q[0]), ys = f.outline.map((q) => q[1]);
+    expect(f.d).toBeCloseTo(980, 6);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(1324.5017, 2);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(986.5727, 2);
+  });
+  it("refuses crossing cuts and names the size to change", () => {
+    const bad = { ...p, angle: coneAngleOf(1000, 300), h: 200, cut: 15, base: 20, t: 10 };
+    expect(truncatedProblem(bad)?.field).toBe("h");
+    expect(truncatedCone(bad)).toBeNull();
+    expect(truncatedProblem({ ...p, h: 900 })?.message).toContain("less than 784");
+    expect(truncatedProblem({ ...p, cut: 70 })?.field).toBe("cut");
+    expect(truncatedProblem(p)).toBeNull();
+  });
+  it("gives a height limit that is then accepted", () => {
+    const bad = { ...p, h: 100 };
+    const min = Number(/more than ([\d.]+)/.exec(truncatedProblem(bad)!.message)![1]);
+    expect(truncatedProblem({ ...bad, h: min })).toBeNull();
   });
 });

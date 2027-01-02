@@ -7,6 +7,16 @@ const METHODS: [ConeBy, string][] = [["height", "Height"], ["apex", "Apex height
 
 /** The front view of the cone with the dimension that the method asks for. */
 function Drawing({ by }: { by: ConeBy }) {
+  if (by === "truncated2") {
+    return (
+      <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" stroke="currentColor" aria-hidden>
+        <path d="M60 180 L110 90 L220 124 L250 136 Z" strokeWidth={2} />
+        <path d="M110 90 L160 -3 L220 124 M250 136 L260 180" strokeDasharray="5 4" opacity={0.4} />
+        <path d="M160 5 V200" strokeDasharray="8 4 2 4" opacity={0.4} />
+        <path d="M165 106 H285 M60 180 H285 M280 106 V180 M60 184 V205 M260 184 V205 M60 200 H260 M110 90 H175 M146 58 Q160 66 174 58" opacity={0.7} />
+      </svg>
+    );
+  }
   if (by === "truncated") {
     return (
       <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" stroke="currentColor" aria-hidden>
@@ -35,14 +45,14 @@ const card = "relative flex flex-col items-center gap-1 rounded-lg border bg-car
 
 /** The cone types, in the place of the shape cards; the frustum opens its four ways of giving the sizes. */
 export function ConeCards({ by, onBy, onFrustum, startOpen }: { by: ConeBy; onBy: (by: ConeBy) => void; onFrustum: () => void; startOpen?: boolean }) {
-  const [open, setOpen] = React.useState<"" | "frustum" | "truncation">(!startOpen ? "" : by === "truncated" ? "truncation" : "frustum");
+  const [open, setOpen] = React.useState<"" | "frustum" | "truncation">(!startOpen ? "" : by === "truncated" || by === "truncated2" ? "truncation" : "frustum");
   const grid = "grid grid-cols-2 gap-2 xl:grid-cols-3";
   if (!open) {
     return (
       <>
         <p className="mb-1.5 mt-1 text-sm font-semibold">Cones</p>
         <div className={grid}>
-          <button type="button" className={`${card} border-border hover:bg-muted`} onClick={() => { setOpen("frustum"); onFrustum(); if (by === "truncated") onBy("height"); }}>
+          <button type="button" className={`${card} border-border hover:bg-muted`} onClick={() => { setOpen("frustum"); onFrustum(); if (by === "truncated" || by === "truncated2") onBy("height"); }}>
             <span className="block h-20 w-full text-primary"><Drawing by="height" /></span>Right Cone Frustum
           </button>
           <button type="button" className={`${card} border-border hover:bg-muted`} onClick={() => { setOpen("truncation"); onBy("truncated"); }}>
@@ -66,10 +76,12 @@ export function ConeCards({ by, onBy, onFrustum, startOpen }: { by: ConeBy; onBy
           <p className="text-sm font-semibold">Right Cone Truncation</p>
         </div>
         <div className={grid}>
-          <button type="button" aria-pressed={by === "truncated"} onClick={() => onBy("truncated")} className={`${card} border-primary bg-primary/10 text-primary`}>
-            <span className="block h-20 w-full"><Drawing by="truncated" /></span>Top Truncated
-          </button>
-          {["Top and Base Truncated", "Top by Two Planes", "Base by Two Planes", "Base Truncated"].map((label) => (
+          {([["truncated", "Top Truncated"], ["truncated2", "Top and Base Truncated"]] as const).map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={by === id} onClick={() => onBy(id)} className={`${card} ${by === id ? "border-primary bg-primary/10 text-primary" : "border-border hover:bg-muted"}`}>
+              <span className="block h-20 w-full"><Drawing by={id} /></span>{label}
+            </button>
+          ))}
+          {["Top by Two Planes", "Base by Two Planes", "Base Truncated"].map((label) => (
             <button key={label} type="button" disabled title="Coming soon" className={`${card} border-border opacity-50`}>
               <span className="block h-20 w-full"><Drawing by="truncated" /></span>{label}
               <span className="absolute right-1 top-1 rounded bg-muted px-1 text-[9px] font-normal">Soon</span>
@@ -100,18 +112,20 @@ export function ConeCards({ by, onBy, onFrustum, startOpen }: { by: ConeBy; onBy
 }
 
 /** The front view of the chosen method, with the sizes typed on it. */
-export function ConeMethod({ by, d1, d2, value, onD1, onD2, onValue, cut, angle, onCut, onAngle }: {
+export function ConeMethod({ by, d1, d2, value, onD1, onD2, onValue, cut, angle, onCut, onAngle, apex, baseCut, onApex, onBaseCut, bad }: {
+  apex: string; baseCut: string; onApex: (v: string) => void; onBaseCut: (v: string) => void;
+  bad: { field: "h" | "cut" | "base"; message: string } | null;
   by: ConeBy;
   cut: string; angle: string; onCut: (v: string) => void; onAngle: (v: string) => void;
   d1: string; d2: string; value: string;
   onD1: (v: string) => void; onD2: (v: string) => void; onValue: (v: string) => void;
 }) {
-  const box = (label: string, v: string, on: (v: string) => void, at: string, placeholder?: string) => (
+  const box = (label: string, v: string, on: (v: string) => void, at: string, placeholder?: string, wrong?: boolean) => (
     <label className={`absolute w-24 -translate-x-1/2 text-center ${at}`}>
       <input
         type="number" min={0} step="any" aria-label={label} title={label} value={v} placeholder={placeholder ?? label}
-        onChange={(e) => on(e.target.value)}
-        className="h-7 w-full rounded-md border border-primary bg-background px-1 text-center text-xs text-foreground"
+        onChange={(e) => on(e.target.value)} aria-invalid={wrong || undefined}
+        className={`h-7 w-full rounded-md border bg-background px-1 text-center text-xs ${wrong ? "border-2 border-destructive text-destructive" : "border-primary text-foreground"}`}
       />
     </label>
   );
@@ -121,12 +135,17 @@ export function ConeMethod({ by, d1, d2, value, onD1, onD2, onValue, cut, angle,
         <Drawing by={by} />
         {by === "truncated" ? <>
           {box("Cone angle °", angle, onAngle, "left-1/2 top-[5%]")}
-          {box("Cut angle °", cut, onCut, "left-[20%] top-[34%]")}
+          {box("Cut angle °", cut, onCut, "left-[20%] top-[34%]", undefined, bad?.field === "cut")}
+        </> : by === "truncated2" ? <>
+          {box("Apex height", apex, onApex, "left-1/2 top-[3%]")}
+          {box("Top cut °", cut, onCut, "left-[18%] top-[30%]", undefined, bad?.field === "cut")}
+          {box("Base cut °", baseCut, onBaseCut, "left-[82%] top-[66%]", undefined, bad?.field === "base")}
         </> : box("Top Ø", d2, onD2, "left-1/2 top-[7%]", "Top Ø")}
         {box("Bottom Ø", d1, onD1, "left-1/2 bottom-0")}
         {box(by === "apex" ? "Apex height" : by === "angle" ? "Angle °" : "Height", value, onValue,
-          by === "angle" ? "left-1/2 top-[66%]" : "left-[87%] top-[48%]")}
+          by === "angle" ? "left-1/2 top-[66%]" : "left-[87%] top-[48%]", undefined, bad?.field === "h")}
       </div>
+      {bad && <p role="alert" className="text-center text-xs font-medium text-destructive">{bad.message}</p>}
     </div>
   );
 }

@@ -37,7 +37,7 @@ export function toLegacyPart(row: PartRow) {
     partType = "CONE";
     thicknessMm = num(cone.thicknessMm);
     const split = (outlineRow?.shapeParams as { coneSplit?: { around: number; along: number } } | null | undefined)?.coneSplit;
-    geometry = { d1: m(cone.bottomDiameterMm), d2: m(cone.topDiameterMm), height: m(cone.heightMm), ...(cone.entryMethod && cone.entryBasis ? { entry: { by: cone.entryMethod, basis: cone.entryBasis.toLowerCase(), d1: num(cone.entryD1Mm), d2: num(cone.entryD2Mm), v: num(cone.entryValue) } } : {}), ...(split ? { around: split.around, along: split.along } : {}) };
+    geometry = { d1: m(cone.bottomDiameterMm), d2: m(cone.topDiameterMm), height: m(cone.heightMm), ...(cone.entryMethod && cone.entryBasis ? { entry: { by: cone.entryMethod, basis: cone.entryBasis.toLowerCase(), d1: num(cone.entryD1Mm), d2: num(cone.entryD2Mm), v: num(cone.entryValue), ...(cone.entryCut2Deg != null ? { cut2: num(cone.entryCut2Deg) } : {}) } } : {}), ...(split ? { around: split.around, along: split.along } : {}) };
   } else if (linear) {
     const s = linear.section;
     if (stored === "PIPE") {
