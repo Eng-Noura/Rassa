@@ -69,6 +69,9 @@ model User {
   freeUsesUsed    Int              @default(0)
   paidUntil       DateTime?
   paymentRequests PaymentRequest[]
+  graceUntil      DateTime? // after a rejected payment: a last few runs until this time
+  graceRuns       Int              @default(0)
+  billingNotice   String?
 
   createdProjects       Project[]          @relation("ProjectCreatedBy")
   activityLogs          ActivityLog[]
@@ -1434,6 +1437,10 @@ model PaymentRequest {
   status    PaymentStatus @default(PENDING)
   createdAt DateTime      @default(now())
   decidedAt DateTime?
+  method       String?
+  receiptUrl   String?
+  activatedAt  DateTime? // switched on by the receipt check, still to be confirmed
+  rejectReason String?
 
   @@index([userId])
   @@index([status])

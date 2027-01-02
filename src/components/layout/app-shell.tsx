@@ -7,6 +7,7 @@ import { Topbar } from "./topbar";
 import { ActiveProjectProvider } from "./active-project";
 import { NAV_ITEMS, activeNavHref } from "@/lib/nav-config";
 import type { Role } from "@prisma/client";
+import { BillingNotice } from "@/features/billing/billing-notice";
 
 const SUBTITLES: Record<string, string> = {
   "/projects": "Your nesting projects",
@@ -61,7 +62,7 @@ export function AppShell({
       <MobileNav role={user.role} open={mobileOpen} onOpenChange={setMobileOpen} />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar title={title} subtitle={subtitle} user={user} onToggleSidebar={() => setMobileOpen(true)} sidebarOpen={sidebarOpen} onToggleDesktopSidebar={toggleSidebar} />
-        <main className="flex-1 space-y-6 overflow-y-auto p-4 md:p-6">{children}</main>
+        <main className="flex-1 space-y-6 overflow-y-auto p-4 md:p-6"><BillingNotice path={pathname} />{children}</main>
       </div>
     </div>
     </ActiveProjectProvider>

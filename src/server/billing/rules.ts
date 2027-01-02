@@ -9,11 +9,16 @@ export function billingAdmins(env = process.env.BILLING_ADMIN_EMAILS): string[] 
 }
 export const isBillingAdmin = (email: string | null | undefined) => !!email && billingAdmins().includes(email.toLowerCase());
 
-export function accessOf(u: { email: string; freeUsesUsed: number; paidUntil: Date | null }, now = new Date()) {
+export const GRACE_RUNS = 2;
+export const GRACE_HOURS = 24;
+
+export function accessOf(u: { email: string; freeUsesUsed: number; paidUntil: Date | null; graceUntil?: Date | null; graceRuns?: number }, now = new Date()) {
   const admin = isBillingAdmin(u.email);
   const subscribed = !!u.paidUntil && u.paidUntil > now;
   const freeLeft = Math.max(0, FREE_USES - u.freeUsesUsed);
-  return { admin, subscribed, freeLeft, paidUntil: u.paidUntil, canUse: admin || subscribed || freeLeft > 0 };
+  // 2 runs or 24 hours, whichever ends first
+  const graceRuns = u.graceUntil && u.graceUntil > now ? (u.graceRuns ?? 0) : 0;
+  return { admin, subscribed, freeLeft, paidUntil: u.paidUntil, graceRuns, graceUntil: u.graceUntil ?? null, canUse: admin || subscribed || freeLeft > 0 || graceRuns > 0 };
 }
 
 export type CouponKind = "PERCENT" | "AMOUNT";
@@ -38,4 +43,16 @@ export function couponProblem(c: { active: boolean; expiresAt: Date | null; maxU
 export function extendedUntil(paidUntil: Date | null, now = new Date()): Date {
   const from = paidUntil && paidUntil > now ? paidUntil : now;
   return new Date(from.getTime() + PERIOD_DAYS * 86_400_000);
+}
+
+const latinDigits = (s: string) => s.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+const squash = (s: string) => latinDigits(s).toLowerCase().replace(/[\s,،٬-]/g, "");
+
+/** Why the text read from a receipt is not enough to switch the subscription on by itself (null = it is). */
+export function receiptProblem(text: string, want: { reference: string; amountEgp: number; account?: string }): string | null {
+  const t = squash(text);
+  if (!t.includes(squash(want.reference))) return "The reference number was not found on the receipt.";
+  if (!new RegExp(`(^|[^0-9])${want.amountEgp}(\\.0+)?([^0-9]|$)`).test(latinDigits(text).replace(/[,،٬]/g, ""))) return "The amount was not found on the receipt.";
+  if (want.account && !t.includes(squash(want.account))) return "Our account was not found on the receipt.";
+  return null;
 }
